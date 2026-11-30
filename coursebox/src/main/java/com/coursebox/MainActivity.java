@@ -29,6 +29,8 @@ import java.io.InputStream;
 public class MainActivity extends Activity {
 
     private static final int REQ_BG = 7;
+    private static final int REQ_BACKUP = 8;
+    private static final int REQ_RESTORE = 9;
 
     private Store store;
     private Box box;
@@ -41,6 +43,7 @@ public class MainActivity extends Activity {
     @Override
     protected void onCreate(Bundle b) {
         super.onCreate(b);
+        CrashLog.install(this);
         store = Store.get(this);
         box = new Box(this);
         box.purgeTrash(); // 回收站只留 7 天，开 App 顺手清
@@ -349,15 +352,28 @@ public class MainActivity extends Activity {
         }
         new AlertDialog.Builder(this)
             .setTitle("设置 · v" + version)
-            .setItems(new String[]{"回收站", "换一张背景图", "恢复默认背景", "使用指南"}, (d, w) -> {
+            .setItems(new String[]{"回收站", "备份整库（zip）", "从备份还原",
+                    "换一张背景图", "恢复默认背景", "使用指南"}, (d, w) -> {
                 if (w == 0) {
                     startActivity(new Intent(this, TrashActivity.class));
                 } else if (w == 1) {
+                    Intent i = new Intent(Intent.ACTION_CREATE_DOCUMENT);
+                    i.addCategory(Intent.CATEGORY_OPENABLE);
+                    i.setType("application/zip");
+                    i.putExtra(Intent.EXTRA_TITLE, Backup.suggestedName());
+                    startActivityForResult(i, REQ_BACKUP);
+                } else if (w == 2) {
+                    Intent i = new Intent(Intent.ACTION_OPEN_DOCUMENT);
+                    i.addCategory(Intent.CATEGORY_OPENABLE);
+                    // 有些文件管理器把 zip 认成 octet-stream，限死类型会选不到自己的备份
+                    i.setType("*/*");
+                    startActivityForResult(i, REQ_RESTORE);
+                } else if (w == 3) {
                     Intent i = new Intent(Intent.ACTION_OPEN_DOCUMENT);
                     i.addCategory(Intent.CATEGORY_OPENABLE);
                     i.setType("image/*");
                     startActivityForResult(i, REQ_BG);
-                } else if (w == 2) {
+                } else if (w == 4) {
                     bgFile().delete();
                     build();
                 } else {
@@ -367,22 +383,95 @@ public class MainActivity extends Activity {
             .show();
     }
 
+    /* ---------- 备份 / 还原 ---------- */
+
+    private boolean busy;
+
+    private void runBackup(Uri dst) {
+        if (busy) return;
+        busy = true;
+        Toast.makeText(this, "正在打包…", Toast.LENGTH_SHORT).show();
+        new Thread(() -> {
+            String msg;
+            try {
+                msg = "已备份 " + new Backup(this).writeTo(dst) + " 个文件";
+            } catch (Exception e) {
+                msg = "备份失败：" + brief(e);
+            }
+            final String m = msg;
+            runOnUiThread(() -> {
+                busy = false;
+                if (!isFinishing()) Toast.makeText(this, m, Toast.LENGTH_LONG).show();
+            });
+        }).start();
+    }
+
+    private void confirmRestore(final Uri src) {
+        new AlertDialog.Builder(this)
+            .setTitle("从备份还原")
+            .setMessage("会用备份包整库覆盖现在的课程和文件，覆盖之后退不回来。\n"
+                    + "要留现在这份的话，先取消、用「备份整库」导一份。")
+            .setPositiveButton("覆盖", (d, w) -> runRestore(src))
+            .setNegativeButton("取消", null)
+            .show();
+    }
+
+    private void runRestore(final Uri src) {
+        if (busy) return;
+        busy = true;
+        Toast.makeText(this, "正在还原…", Toast.LENGTH_SHORT).show();
+        new Thread(() -> {
+            int n = -1;
+            String err = null;
+            try {
+                n = new Backup(this).restoreFrom(src);
+            } catch (Exception e) {
+                err = brief(e);
+            }
+            final int count = n;
+            final String bad = err;
+            runOnUiThread(() -> {
+                busy = false;
+                if (isFinishing()) return;
+                if (bad != null) {
+                    Ui.warn(this, "还原失败：" + bad);
+                    return;
+                }
+                store.reload();
+                build();
+                Toast.makeText(this, "已还原 " + count + " 个文件", Toast.LENGTH_LONG).show();
+            });
+        }).start();
+    }
+
+    /** 异常给人看就行，不要栈 */
+    private static String brief(Exception e) {
+        String m = e.getMessage();
+        return m == null || m.isEmpty() ? e.getClass().getSimpleName() : m;
+    }
+
     @Override
     protected void onActivityResult(int req, int res, Intent data) {
         super.onActivityResult(req, res, data);
-        if (req != REQ_BG || res != RESULT_OK || data == null) return;
-        try {
-            Uri uri = data.getData();
-            InputStream in = getContentResolver().openInputStream(uri);
-            FileOutputStream fos = new FileOutputStream(bgFile());
-            byte[] buf = new byte[64 * 1024];
-            int r;
-            while ((r = in.read(buf)) > 0) fos.write(buf, 0, r);
-            in.close();
-            fos.close();
-            build();
-        } catch (Exception e) {
-            Toast.makeText(this, "背景图设置失败", Toast.LENGTH_SHORT).show();
+        if (res != RESULT_OK || data == null || data.getData() == null) return;
+        Uri uri = data.getData();
+        if (req == REQ_BACKUP) {
+            runBackup(uri);
+        } else if (req == REQ_RESTORE) {
+            confirmRestore(uri);
+        } else if (req == REQ_BG) {
+            try {
+                InputStream in = getContentResolver().openInputStream(uri);
+                FileOutputStream fos = new FileOutputStream(bgFile());
+                byte[] buf = new byte[64 * 1024];
+                int r;
+                while ((r = in.read(buf)) > 0) fos.write(buf, 0, r);
+                in.close();
+                fos.close();
+                build();
+            } catch (Exception e) {
+                Toast.makeText(this, "背景图设置失败", Toast.LENGTH_SHORT).show();
+            }
         }
     }
 

@@ -178,7 +178,18 @@ public class CourseActivity extends Activity {
         LinearLayout.LayoutParams nameLp = new LinearLayout.LayoutParams(-1, -2);
         nameLp.topMargin = Ui.dp(this, 12);
         band.addView(name, nameLp);
-        band.addView(Ui.tv(this, course.count() + " 份材料 · " + course.cats.size() + " 个格子", 12, 0xE0FFFFFF, 0));
+        LinearLayout stat = new LinearLayout(this);
+        stat.setGravity(Gravity.CENTER_VERTICAL);
+        stat.addView(Ui.tv(this, course.count() + " 份材料 · " + course.cats.size() + " 个格子", 12, 0xE0FFFFFF, 0),
+            new LinearLayout.LayoutParams(0, -2, 1));
+
+        // 导出整门课：可见入口，不藏在长按里
+        TextView exp = Ui.tv(this, "导出整课 ›", 12, Color.WHITE, android.graphics.Typeface.BOLD);
+        exp.setBackground(Ui.round(0x33FFFFFF, 99, this));
+        exp.setPadding(Ui.dp(this, 12), Ui.dp(this, 6), Ui.dp(this, 12), Ui.dp(this, 6));
+        exp.setOnClickListener(v -> CourseExport.start(this, box, course));
+        stat.addView(exp);
+        band.addView(stat);
         root.addView(band);
     }
 

@@ -2,6 +2,10 @@
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
 
     <!-- SAF 选目录不需要权限；分享进来的 content:// 由系统临时授权 -->
+    <!-- Android 9 及以下导出到公共 Download 需要写权限，10+ 走 MediaStore 不需要 -->
+    <uses-permission
+        android:name="android.permission.WRITE_EXTERNAL_STORAGE"
+        android:maxSdkVersion="28" />
 
     <application
         android:label="课匣"

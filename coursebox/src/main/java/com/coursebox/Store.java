@@ -151,6 +151,13 @@ public class Store {
         }
     }
 
+    /** 还原备份之后，把内存里这份换成磁盘上那份。 */
+    public synchronized void reload() {
+        courses.clear();
+        trash.clear();
+        load();
+    }
+
     private void load() {
         try {
             File f = file();
