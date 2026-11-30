@@ -49,8 +49,12 @@ public class ImportActivity extends Activity {
         Uri uri; String name; long size; String parent;
         Models.Course course; Models.Cat cat;
         boolean include = true;
-        /** 课程是兜底「待整理」猜来的 */
+        /** 课程是兜底「待整理」猜来的，或者置信度不够 */
         boolean uncertain;
+        /** 0~1，归类把握程度 */
+        float confidence;
+        /** 为什么这么判，给人看的一句话 */
+        String why = "";
     }
 
     private static class Group {
@@ -305,10 +309,20 @@ public class ImportActivity extends Activity {
                     r.name = name;
                     r.size = size;
                     r.parent = path;
-                    Classifier.Guess g = Classifier.guess(store.courses, name, path, store.inboxCourse());
+                    // 读一小段正文，归类才有内容依据；PDF/图片抽不到就退回只看文件名
+                    String text = "";
+                    try {
+                        if (size <= 8L * 1024 * 1024 && found.size() < 300) {
+                            java.io.InputStream in = getContentResolver().openInputStream(r.uri);
+                            if (in != null) text = DocText.of(in, name);
+                        }
+                    } catch (Throwable ignored) {}
+                    Classifier.Guess g = Classifier.guess(store.courses, name, path, text, store.inboxCourse());
                     r.course = g.course;
                     r.cat = g.cat;
                     r.uncertain = !g.matched;
+                    r.confidence = g.confidence;
+                    r.why = g.why;
                     found.add(r);
                     if (++tick[0] % 40 == 0) {
                         final int n = found.size();
@@ -502,6 +516,16 @@ public class ImportActivity extends Activity {
         String sub = Ui.sizeText(r.size) + " · " + (r.parent.isEmpty() ? "根目录" : r.parent);
         if (r.uncertain) sub += " · 靠猜";
         mid.addView(Ui.tv(this, sub, 11, r.uncertain ? WARN : Ui.MUTED, 0));
+
+        // 归类依据：让"为什么这么判"看得见，判错了也知道该改哪
+        final TextView[] whyRef = {null};
+        if (r.why != null && !r.why.isEmpty()) {
+            String w = (r.confidence > 0 ? Math.round(r.confidence * 100) + "% · " : "") + r.why;
+            whyRef[0] = Ui.tv(this, w, 10, r.uncertain ? WARN : Ui.MUTED, 0);
+            whyRef[0].setSingleLine();
+            whyRef[0].setEllipsize(TextUtils.TruncateAt.END);
+            mid.addView(whyRef[0]);
+        }
         row.addView(mid, new LinearLayout.LayoutParams(0, -2, 1f));
 
         TextView target = Ui.tv(this, r.course.name + "·" + r.cat.name + " ›", 12, Ui.ACCENT, Typeface.BOLD);
@@ -514,7 +538,9 @@ public class ImportActivity extends Activity {
                 r.course = c;
                 r.cat = cat;
                 r.uncertain = false;
+                r.confidence = 1f;
                 target.setText(c.name + "·" + cat.name + " ›");
+                if (whyRef[0] != null) whyRef[0].setText("已手动指定");
             }));
         row.addView(target);
 
@@ -582,6 +608,8 @@ public class ImportActivity extends Activity {
                     r.course = c;
                     r.cat = Classifier.guessCat(c, r.name, r.parent);
                     r.uncertain = false;
+                    r.confidence = 1f;
+                    r.why = "整组归到「" + c.name + "」";
                 }
                 renderRows();
                 Toast.makeText(this, "已归到「" + c.name + "」，不满意的再单独点右侧改",
@@ -603,7 +631,7 @@ public class ImportActivity extends Activity {
     private void runImport(int total) {
         status.setText("整理中… 0 / " + total);
         new Thread(() -> {
-            int ok = 0, dup = 0, fail = 0, done = 0;
+            int ok = 0, dup = 0, fail = 0, done = 0, kept = 0;
             ContentResolver cr = getContentResolver();
             for (Row r : rows) {
                 if (!r.include) continue;
@@ -611,7 +639,7 @@ public class ImportActivity extends Activity {
                     InputStream in = cr.openInputStream(r.uri);
                     Models.Item it = box.importStream(in, r.name, r.course, r.cat);
                     // 收进成功 or 内容重复（匣子里已有一份一样的）→ 原文件都可删
-                    DocumentsContract.deleteDocument(cr, r.uri);
+                    if (!DocumentsContract.deleteDocument(cr, r.uri)) kept++;
                     if (it == null) dup++; else ok++;
                 } catch (Exception e) {
                     fail++; // 失败绝不删原文件
@@ -622,7 +650,7 @@ public class ImportActivity extends Activity {
                     if (!isFinishing()) status.setText("整理中… " + p + " / " + total);
                 });
             }
-            final int fOk = ok, fDup = dup, fFail = fail;
+            final int fOk = ok, fDup = dup, fFail = fail, fKept = kept;
             ui.post(() -> {
                 if (isFinishing()) return;
                 rows.clear();
@@ -630,7 +658,8 @@ public class ImportActivity extends Activity {
                 status.setText(treesInfo());
                 Toast.makeText(this,
                     "收进 " + fOk + " 份，清理重复 " + fDup + " 份"
-                        + (fFail > 0 ? "，失败 " + fFail + " 份（原文件未动）" : ""),
+                        + (fFail > 0 ? "，失败 " + fFail + " 份（原文件未动）" : "")
+                        + (fKept > 0 ? "，" + fKept + " 份没删掉（原文件还在手机里）" : ""),
                     Toast.LENGTH_LONG).show();
             });
         }).start();
