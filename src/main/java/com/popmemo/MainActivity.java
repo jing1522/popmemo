@@ -219,6 +219,13 @@ public class MainActivity extends Activity {
         super.onPause();
     }
 
+    @Override
+    protected void onStop() {
+        super.onStop();
+        // onPause 那一刻进程还按前台算，摆不出球；真正退到后台再补一次
+        FloatingBall.sync(this);
+    }
+
     /** 无障碍开着就用它监听解锁（省电、系统保活），没开就前台服务兜底。 */
     private void ensureService() {
         boolean canDraw = Settings.canDrawOverlays(this);

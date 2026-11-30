@@ -37,7 +37,7 @@ import java.util.Locale;
 
 /**
  * 贴在屏幕边上的小圆球：一直在，数字是今天还剩几件事。
- * 点开是个小面板，左右滑翻两页：今天到期/过期的事、一周以外的长期计划，能直接跳去记一条。
+ * 点开是个小面板，上下滑翻两页：今天到期/过期的事、一周以外的长期计划，能直接跳去记一条。
  * 解锁弹窗管「催」，它管「随时看一眼」，俩互补。
  * 哪个服务活着谁就调 sync() 把它摆出来（幂等）；主界面打开时收起来，不碍事。
  */
@@ -69,6 +69,8 @@ public class FloatingBall {
     private TextView dotToday;
     private TextView dotLater;
     private int currentPage = -1;
+    /** 已滑走、还在等「撤销」到期的那条：先别画出来 */
+    private long pendingDeleteId = -1;
     private final int screenWidth;
     private final int screenHeight;
     /** 主界面是否在前台（自己家不摆球） */
@@ -267,6 +269,9 @@ public class FloatingBall {
         List<Memo> out = new ArrayList<>();
         long now = System.currentTimeMillis();
         for (Memo memo : DueShower.pendingOf(new MemoStore(context).load())) {
+            if (memo.id == pendingDeleteId) {
+                continue;
+            }
             if (memo.dueAt > 0 && memo.daysLeft(now) <= 0) {
                 out.add(memo);
             }
@@ -311,12 +316,12 @@ public class FloatingBall {
         titleParams.bottomMargin = dp(6);
         box.addView(titleView, titleParams);
 
-        // 两页内容都放这里。条目上横滑归条目（办结/删除），空白处横滑才翻页：
-        // 靠 onInterceptTouchEvent 里按下手位置判断落在哪，两边不抢。
+        // 两页内容都放这里。条目上横滑归条目（办结/删除），上下滑才翻页：
+        // 「今天」拉到顶再往下拉 → 以后；「以后」到底再往上推 → 今天。
+        // 列表还能滚的时候不抢，滚到头才接管，避免和滚动打架。
         pageHolder = new FrameLayout(context) {
             private float downX;
             private float downY;
-            private boolean onRow;
 
             @Override
             public boolean onInterceptTouchEvent(MotionEvent ev) {
@@ -324,17 +329,17 @@ public class FloatingBall {
                     case MotionEvent.ACTION_DOWN:
                         downX = ev.getRawX();
                         downY = ev.getRawY();
-                        onRow = hitRow(this, ev.getX(), ev.getY());
                         break;
-                    case MotionEvent.ACTION_MOVE:
-                        if (!onRow) {
-                            float dx = ev.getRawX() - downX;
-                            float dy = ev.getRawY() - downY;
-                            if (Math.abs(dx) > dp(32) && Math.abs(dx) > Math.abs(dy) * 1.2f) {
+                    case MotionEvent.ACTION_MOVE: {
+                        float dx = ev.getRawX() - downX;
+                        float dy = ev.getRawY() - downY;
+                        if (Math.abs(dy) > dp(24) && Math.abs(dy) > Math.abs(dx) * 1.4f) {
+                            if (canFlip(dy)) {
                                 return true;
                             }
                         }
                         break;
+                    }
                     default:
                         break;
                 }
@@ -344,10 +349,10 @@ public class FloatingBall {
             @Override
             public boolean onTouchEvent(MotionEvent ev) {
                 if (ev.getActionMasked() == MotionEvent.ACTION_UP) {
-                    float dx = ev.getRawX() - downX;
-                    if (Math.abs(dx) > dp(32)) {
-                        // 只有两页，不管往哪滑都是去另一页。
-                        showPage((currentPage + 1) % 2);
+                    float dy = ev.getRawY() - downY;
+                    if (Math.abs(dy) > dp(48)) {
+                        // 下拉看以后，上推回今天
+                        showPage(dy > 0 ? 1 : 0);
                     }
                 }
                 return true;
@@ -440,6 +445,9 @@ public class FloatingBall {
         List<Memo> out = new ArrayList<>();
         long now = System.currentTimeMillis();
         for (Memo memo : DueShower.pendingOf(new MemoStore(context).load())) {
+            if (memo.id == pendingDeleteId) {
+                continue;
+            }
             if (memo.dueAt <= 0 || memo.daysLeft(now) > 0) {
                 out.add(memo);
             }
@@ -448,12 +456,13 @@ public class FloatingBall {
         return out;
     }
 
-    /** 翻到指定页：带左右滑入滑出的小动画；圆点和标题跟着换。 */
+    /** 翻到指定页：上下滑入滑出；圆点和标题跟着换。 */
     private void showPage(int page) {
         if (page == currentPage || pageHolder == null) {
             return;
         }
-        int dir = currentPage < 0 ? 0 : (page > currentPage ? 1 : -1);
+        int oldPage = currentPage;
+        int dir = oldPage < 0 ? 0 : (page > oldPage ? -1 : 1); // 去「以后」从上面下来，回「今天」从下面上来
         currentPage = page;
 
         String date = new SimpleDateFormat("M月d日 EEEE", Locale.getDefault()).format(new Date());
@@ -474,13 +483,13 @@ public class FloatingBall {
             pageHolder.addView(next);
             return;
         }
-        float dist = screenWidth * 0.5f;
-        next.setTranslationX(dir * dist);
+        float dist = dp(64);
+        next.setTranslationY(dir * dist);
         next.setAlpha(0f);
         pageHolder.addView(next);
-        next.animate().translationX(0f).alpha(1f).setDuration(160).start();
+        next.animate().translationY(0f).alpha(1f).setDuration(160).start();
         final View oldRef = old;
-        old.animate().translationX(-dir * dist).alpha(0f).setDuration(160)
+        old.animate().translationY(-dir * dist).alpha(0f).setDuration(160)
                 .withEndAction(() -> pageHolder.removeView(oldRef))
                 .start();
     }
@@ -524,20 +533,25 @@ public class FloatingBall {
         return row;
     }
 
-    /** 按下位置是不是落在条目上：是就横滑归条目，不是就留给翻页。 */
-    private boolean hitRow(ViewGroup parent, float x, float y) {
-        for (int i = 0; i < parent.getChildCount(); i++) {
-            View child = parent.getChildAt(i);
-            if (x >= child.getLeft() && x < child.getRight()
-                    && y >= child.getTop() && y < child.getBottom()) {
-                if ("memo_row".equals(child.getTag())) {
-                    return true;
-                }
-                if (child instanceof ViewGroup
-                        && hitRow((ViewGroup) child, x - child.getLeft(), y - child.getTop())) {
-                    return true;
-                }
+    /** 列表滚到头了吗：只有到顶还能下拉、或到底还能上推，才允许竖滑翻页。 */
+    private boolean canFlip(float dy) {
+        ScrollView scroll = null;
+        for (int i = 0; i < pageHolder.getChildCount(); i++) {
+            if (pageHolder.getChildAt(i) instanceof ScrollView) {
+                scroll = (ScrollView) pageHolder.getChildAt(i);
+                break;
             }
+        }
+        if (scroll == null || scroll.getChildCount() == 0) {
+            // 空页没东西可滚，直接让竖滑翻页
+            return true;
+        }
+        if (currentPage == 0 && dy > 0) {
+            return scroll.getScrollY() <= 0;
+        }
+        if (currentPage == 1 && dy < 0) {
+            int bottom = scroll.getChildAt(0).getHeight();
+            return scroll.getScrollY() + scroll.getHeight() >= bottom - dp(2);
         }
         return false;
     }
@@ -785,6 +799,7 @@ public class FloatingBall {
         } else if (found) {
             // 删除先不落盘：底部给 5 秒后悔时间，点「撤销」就当没删过
             pendingDelete = all;
+            pendingDeleteId = memo.id;
             showUndoBar(memo);
         }
         updateCount();
@@ -819,6 +834,8 @@ public class FloatingBall {
         public void run() {
             commitPendingDelete();
             if (panel != null) {
+                refreshPage();
+                updateCount();
                 showActionsRow();
             }
         }
@@ -827,6 +844,7 @@ public class FloatingBall {
     private void undoDelete() {
         ui.removeCallbacks(commitUndo);
         pendingDelete = null; // 存储里本来就没删，丢掉内存里的删除结果就行
+        pendingDeleteId = -1;
         if (bottomHolder != null) {
             showActionsRow();
         }
@@ -842,6 +860,7 @@ public class FloatingBall {
         new MemoStore(context).save(pendingDelete);
         MemoStore.notifyChanged();
         pendingDelete = null;
+        pendingDeleteId = -1;
     }
 
     /** 要写别的数据前先把删除落盘，免得两次保存互相覆盖。 */
@@ -854,7 +873,7 @@ public class FloatingBall {
 
     /**
      * 条目的横滑手势：跟着手指走，松手过阈值就飞出去办结/删除，不过就弹回来。
-     * 竖着的动作不抢，留给列表自己滚；翻页手势在条目以外的空白处生效。
+     * 手指一开始是竖着动的，本次就彻底放弃横滑，交给列表滚或翻页，避免误删。
      */
     private class RowSwipe implements View.OnTouchListener {
 
@@ -863,6 +882,8 @@ public class FloatingBall {
         private float startX;
         private float startY;
         private boolean swiping;
+        /** 判定成竖滑了，这次不再接管 */
+        private boolean vertical;
 
         RowSwipe(View row, Memo memo) {
             this.row = row;
@@ -876,12 +897,21 @@ public class FloatingBall {
                     startX = event.getRawX();
                     startY = event.getRawY();
                     swiping = false;
+                    vertical = false;
                     return true;
                 case MotionEvent.ACTION_MOVE: {
                     float dx = event.getRawX() - startX;
                     float dy = event.getRawY() - startY;
                     if (!swiping) {
-                        if (Math.abs(dx) > dp(16) && Math.abs(dx) > Math.abs(dy) * 1.2f) {
+                        if (vertical) {
+                            return true;
+                        }
+                        // 先竖着动了：这算滚动，不是删
+                        if (Math.abs(dy) > dp(10) && Math.abs(dy) >= Math.abs(dx)) {
+                            vertical = true;
+                            return true;
+                        }
+                        if (Math.abs(dx) > dp(16) && Math.abs(dx) > Math.abs(dy) * 1.5f) {
                             swiping = true;
                             row.getParent().requestDisallowInterceptTouchEvent(true);
                         } else {
@@ -889,18 +919,21 @@ public class FloatingBall {
                         }
                     }
                     row.setTranslationX(dx);
-                    row.setAlpha(Math.max(0.35f, 1f - Math.abs(dx) / dp(220)));
+                    row.setAlpha(Math.max(0.35f, 1f - Math.abs(dx) / dp(200)));
                     return true;
                 }
                 case MotionEvent.ACTION_UP: {
+                    if (vertical) {
+                        return true;
+                    }
                     if (!swiping) {
                         // 没滑动就是一次点击：改内容
                         editMemo(memo);
                         return true;
                     }
                     final float dx = event.getRawX() - startX;
-                    // 阈值给足：翻页时手指从条目上起手，不再一滑就删
-                    if (Math.abs(dx) > dp(140)) {
+                    // 方向卡严之后，确认距离可以短一些，甩一下就删
+                    if (Math.abs(dx) > dp(72)) {
                         final boolean done = dx > 0;
                         row.animate()
                                 .translationX(dx > 0 ? screenWidth * 0.5f : -screenWidth * 0.5f)
