@@ -35,7 +35,22 @@
 - **兜底**：回收站保留 7 天可放回原格；整库可打成 zip 备份、也能从备份还原（先解到缓存校验再替换，非法路径不动现有数据）；崩溃写本地日志
 - **去重**：按 SHA-256 内容哈希，同一份文件不会收两次
 
-## 三、自己编译
+## 三、下载与安装
+
+APK 放在 GitHub 的 **Releases** 页面：<https://github.com/jing1522/popmemo/releases>。
+
+每个版本一页，Assets 里两个文件：
+
+- `coursebox-x.y.apk` —— 课匣
+- `popmemo-x.y.z.apk` —— PopMemo
+
+> 注意：**tag 只是提交标记**，不会出现在 Releases 列表里，也不带附件；必须在 Releases 页面建一版并上传 APK，才会出现在这里。
+
+下载后传到手机安装即可。两个都是 **debug 签名**，安装时系统会提示一次「未知来源」，允许后正常装；覆盖安装不会丢数据。
+
+**没有对应 Release 的版本**：按下一节自己编译，产物在 `coursebox/build/outputs/apk/debug/` 和 `build/outputs/apk/debug/`，编译成功时也会自动留一份到 `D:\popmemo-releases\`。
+
+## 四、自己编译
 
 ```bat
 set JAVA_HOME=C:\Program Files\Java\jdk-17
@@ -48,14 +63,14 @@ D:\qingting\tools\gradle-8.11.1\bin\gradle.bat :coursebox:assembleDebug  :: 课�
 
 `local.properties` 里的 `sdk.dir` 指向本机 SDK，该文件不入库。
 
-## 四、版本
+## 五、版本
 
 - 课匣：`0.2` → `0.3`（缩略图后台解码）→ `0.4`（可见入口、一步选择、回收站成页）→ `0.5`（导出/备份）→ `0.6`（归类读正文）
 - PopMemo：`1.0.0`
 
 每个版本的改动见 [CHANGELOG.md](CHANGELOG.md)，发版打 tag（`coursebox-v*` / `popmemo-v*`）。
 
-## 五、文档
+## 六、文档
 
 - [CHANGELOG.md](CHANGELOG.md) —— 每个版本改了什么
 - [PROJECT.md](PROJECT.md) —— 仓库结构、模块职责、构建方式、已知问题
