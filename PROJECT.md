@@ -2,7 +2,7 @@
 
 > 读这份就能直接干活：不要重新 ls / grep 全仓，不要为了「确认环境」重跑编译，不要重新翻代码确认某个功能是否已实现。
 > 只有真要修改某个类时，再按需打开那个文件。
-> 最后核对时间：2026-11-19，HEAD `254ec02`。
+> 最后核对时间：2026-12-01，HEAD `dbef88c`。
 
 ## 1. 这是什么
 
@@ -10,12 +10,12 @@
 
 | 模块 | 位置 | 是什么 | 规模 | 当前版本 |
 |---|---|---|---|---|
-| **coursebox（课匣 CourseBox）** | `coursebox/` | 课程文件管理器：课程 → 格子两级收纳，手机文件真删/归档，批量整理 | 15 个类 3134 行 | **0.4**（versionCode 4），tag `coursebox-v0.4` |
-| **PopMemo** | 仓库根 `src/` | 解锁手机弹重要事项（前台服务 + 悬浮窗） | 14 个文件 3633 行 | 1.0.0（versionCode 4），tag `popmemo-v1.0.0` |
+| **coursebox（课匣 CourseBox）** | `coursebox/` | 课程文件管理器：两级收纳、内容感知归类、导出/备份 | 19 个类 4125 行 | **0.6**（versionCode 6） |
+| **PopMemo** | 仓库根 `src/` | 解锁手机弹重要事项（前台服务 + 悬浮窗）+ 时间格 | 17 个文件 4004 行 | 1.0.0（versionCode 4），tag `popmemo-v1.0.0` |
 
 - 两条线并行：**课匣**（`coursebox/`）+ **PopMemo**（根模块 `src/`）。PopMemo 最近改了设置页和悬浮球，**详细交接见第 9 节**。
-- 根模块 `src/` 现在有未提交改动，归属 PopMemo 对话；做课匣时**只 add 你改的文件，绝不 `git add -A`**。
-- PopMemo 的课表（`Course.java`/`CourseStore.java`/`WeekActivity.java`/`activity_week.xml`/`dialog_add_course.xml`）由另一条线在做，**永远不碰**。
+- 2026-12-01 已全部提交并推送（HEAD `dbef88c`），工作区只剩未跟踪的原型/素材目录。
+- 仍**只 add 指定文件，绝不 `git add -A`**，避免把原型目录和素材带上去。
 - 用户口径：叫「小工具 / 工具箱」，不要叫「项目 / 软件」。
 
 ## 2. 环境（已配置好，直接用，不要验证）
@@ -27,7 +27,8 @@
 
 - 工具链：JDK 17、Gradle 8.11.1、AGP 8.7.3，无第三方依赖，不依赖 Android Studio。
 - 产物：`coursebox/build/outputs/apk/debug/*.apk`，构建任务会自动留存一份到 `D:\popmemo-releases\coursebox-<版本>-<时间>.apk`。
-- 验证流程：我编译 → 把 APK 路径给用户 → 用户真机试 → 反馈后再改/提交。没有模拟器。
+- 验证流程：我编译 → 把 APK 路径给用户 → 用户真机试 → 反馈后再改/提交。
+- 有 AVD `popmemo`，adb 在 `D:\qingting\tools\platform-tools\adb.exe`；但本机启动不稳（系统清理会删 `.android` 下的 lock），只当备选，别依赖它验证 UI。
 - UI 全部是 Java 代码动态构建，**没有 layout xml**。改界面去对应 Activity 的 `build*()` 方法里改。
 
 ## 3. 课匣类地图（不用再读源码确认）
@@ -41,11 +42,15 @@
 | `CaptureActivity` | 分享入库（ACTION_SEND），一步选「课程·格子」 |
 | `TrashActivity` | 回收站独立页：放回原处 / 彻底删除 / 清空，留 7 天 |
 | `HelpActivity` | 内置使用指南（文案与实际入口保持一致，改了入口要同步改这里） |
-| `Pick` | 通用一步选择器：一列「课程 · 格子」，入库/移动/收进/改归属四处复用 |
+| `Pick` | 通用选择器：课程折叠成抽屉，点开才列格子（最多展开一个），入库/移动/收进/改归属四处复用 |
 | `Box` | 文件层：私有匣子目录、`importStream`（临时文件 + 边写边算 SHA-256 + 字节校验 + rename 失败回退 copy）、`move`、`export`、回收站、`displayName`（按 MIME 补扩展名） |
 | `Store` | JSON 持久化：courses + inbox + trash（超 7 天清理），主线程全量重写 |
 | `Models` | `Course{id,name,color,cats}`、`Cat{id,name,icon,items}`、`Item{name,rel,size,at,sha}`、`TrashItem{...,deletedAt,courseId,catId,courseName,catName}`；`id="inbox"` 是待整理 |
-| `Classifier` | 按扩展名/文件名关键词猜课程与格子 |
+| `Classifier` | 两层判断：文件名/路径命中 → 读正文按中文 bigram 打分；输出 `confidence`（0~1）和 `why` 理由，<0.45 算「靠猜」 |
+| `DocText` | 从 docx/pptx/txt/md/html 抽正文（纯 JDK 解 zip + 去标签），单文件上限 512KB |
+| `CourseExport` | 整门课导出到 `Download/课匣导出/<课程>/<格子>/` + `manifest.json`；先拼缓存再落盘，失败回滚 |
+| `Backup` | 整库 zip 备份 / 还原（先解到 cache 校验，非法路径不动现有数据） |
+| `CrashLog` | 本地崩溃日志 |
 | `Thumb` | 缩略图：内存 LRU + `cacheDir/thumb` 磁盘缓存 + 固定 2 线程池；`load(...)` 后台回填 ImageView，`init(ctx)` 开磁盘缓存 |
 | `Ui` | 配色、圆角、dp、`typeOf` / `isImg`、`sizeText`、`dateText`、`tv` |
 | `FileServer` | ContentProvider（`com.coursebox.files`），把匣内文件临时授权给外部应用预览 |
@@ -55,6 +60,8 @@
 - **0.2**：课程/格子收纳、分享入库、SAF 手机文件浏览与真删、批量整理、SHA-256 去重、全局+格子内搜索、回收站 7 天、自定义背景、内置指南、格子顺序可调。
 - **0.3**：批量整理清单图片缩略图、跨课程移动（待整理 → 具体课程）、MIME 补扩展名、缩略图后台解码 + 磁盘缓存。
 - **0.4**：可见入口（「选择」按钮、格子「⋯」）、一步「课程·格子」选择器、回收站独立成页、批量整理去掉二次确认。
+- **0.5**：按课程导出（带 `manifest.json`，同名加序号、失败清半包）、整库 zip 备份/还原、崩溃日志、批量整理区分「导入失败」和「原件删不掉」。
+- **0.6**：归类读正文（docx/pptx/txt/md），给置信度和人话理由，低置信度标「靠猜」可一键改。
 
 ## 5. 已知技术债 / 候选下一步
 
@@ -62,8 +69,8 @@
 2. `CourseActivity` 仍是最长的单文件，再加功能前建议先抽「文件操作层」。
 3. `Store` 每次操作全量重写 JSON（主线程），当前数据量没问题，大了再优化。
 4. 只有 debug APK，没签 release；要给别人装得先签 key。
-5. 缩略图磁盘缓存无容量上限（系统会清 cacheDir，暂可接受）。
-6. 圈选只能逐个勾，没有范围选择；选择器在课程×格子很多时列表会变长。
+5. 归类只对 docx/pptx/txt/md 有效，PDF 和图片仍退回文件名（无 OCR）；下一步可引 pdfbox 或自写简化 PDF 文本流解析。
+6. 归类打分是字面 bigram，不是语义模型；同义改写（「讲稿」vs「讲义」）会漏，需要扩充课程语料或加云端增强。
 7. 内置查看器没做（用户决定先不做）：图片/PDF 可行，Office 不现实；现在一律跳系统应用。
 
 ## 6. 规则（来自 AGENTS.md，必须遵守）
@@ -98,7 +105,7 @@
 
 ### 9.1 一句话状态
 
-主界面 + 解锁弹窗 + 悬浮球都能日常用。最近一版重做了**悬浮球**、新增了**设置页**，已编译通过，**等用户真机验证，尚未 commit**。
+主界面 + 解锁弹窗 + 悬浮球 + 时间格都能日常用。底部改为 待办 / 时间 / 设置 三页；悬浮球支持删除撤销（5 秒）、点条目原地编辑、熄屏隐藏、回桌面轻闪。已提交并推送。
 
 ### 9.2 构建（根模块就是 PopMemo）
 
@@ -108,7 +115,7 @@
 ```
 
 - 构建成功会自动留存 `D:\popmemo-releases\popmemo-<版本>-<时间戳>.apk`，不用去翻 `build/outputs`。
-- 最新包：`D:\popmemo-releases\popmemo-1.0.0-20261115-0911.apk`。
+- 最新包：`D:\popmemo-releases\popmemo-1.0.0-20261121-1119.apk`（含三页改版与时间格）。
 - 别为了"确认环境"重跑一遍编译，第一次真要出包再跑。
 
 ### 9.3 类地图（`src/main/java/com/popmemo/`）
@@ -121,7 +128,8 @@
 | `DueShower` | 解锁弹窗呈现与过滤（`pendingOf`）。`popup_enabled=false` 直接不弹；`popup_every` 控频率；同一条 30 分钟内不重复 |
 | `UnlockService` / `UnlockAccessibilityService` | 两条解锁监听路径；无障碍开了就停掉前台服务 |
 | `FloatingBall` | 悬浮球，静态入口 `sync/hide/refreshCount` |
-| `SettingsActivity` | 设置页（**新文件，未提交**）：外观 / 提醒 / 系统 / 数据 / 关于 五组卡片，UI 全代码拼 |
+| `SettingsActivity` | 设置页：外观 / 提醒 / 系统 / 数据 / 关于 五组卡片，另有「上课时间」入口 |
+| `Timetable` / `TimetableActivity` | 今天的时间格（黑白两色）+ 7×12 有课网格 + 三个作息起点，数据存 `timetable.xml` |
 | `BootReceiver` | 开机自启保活 |
 
 新增条目照抄 `FloatingBall.commitAdd` 里的写法即可：`new Memo(now, text, false, now, 0L, 0L, dueAt)`，最后一个是截止时间。
@@ -147,16 +155,14 @@
 
 文件：背景 `filesDir/bg.jpg`，角色头像 `filesDir/character.jpg`。
 
-### 9.6 未提交改动（`git status`）
+### 9.6 提交状态（2026-12-01）
 
-- `M`：`AndroidManifest.xml`（注册 SettingsActivity）、`DueShower.java`（弹窗总开关）、`FloatingBall.java`（重做）、`MainActivity.java`（⋯ 跳设置页 + 删掉搬走的菜单代码）
-- `??`：`SettingsActivity.java`
-- 这"四改一增"= 两个功能点，验证通过后建议分两次提交：① 设置页 ② 悬浮球（两页 + 滑动 + 原地记）
-- **不碰**：`Course.java` / `CourseStore.java` / `WeekActivity.java` / `activity_week.xml` / `dialog_add_course.xml`
+- 设置页、悬浮球重做、三页改版、时间格都已提交并推送（HEAD `dbef88c`）。
+- 后续照第 6 节规则：一个功能点一个提交，只 add 指定文件，不 `git add -A`。
 
 ### 9.7 待办（按优先级，用户认同方向）
 
-1. **数据能进能出**（导出/导入 JSON 到文件管理器）——最大风险：全本地、清空不可撤销。
+1. **数据能进能出**：课匣已有整库 zip 备份/还原；PopMemo 仍只有共享偏好，清数据不可撤销。
 2. **「今天/以后」改成顶部 tab**——现在条目一多就没空白，空白处滑翻页会失效，且与条目滑动抢手势。
 3. 三个入口（主界面 / 悬浮球 / 弹窗）主次没在界面上体现。
 4. 工程债：UI 全代码拼、逻辑散在各 Activity。
