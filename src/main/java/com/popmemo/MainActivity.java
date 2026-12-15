@@ -4,6 +4,7 @@ import android.Manifest;
 import android.app.Activity;
 import android.app.AlertDialog;
 import android.app.DatePickerDialog;
+import android.app.TimePickerDialog;
 import android.content.Intent;
 import android.content.pm.PackageManager;
 import android.graphics.Bitmap;
@@ -206,6 +207,9 @@ public class MainActivity extends Activity {
         super.onResume();
         refresh();
         ensureService();
+        // 杀进程、改时间之后闹钟会丢，回到 App 就补一遍。
+        ReminderScheduler.scheduleAll(this);
+        requestNotificationPermissionIfNeeded();
         // 设置页里可能换了背景，回来重新铺一次。
         applyBackground();
         // 自己家里不摆球，碍事；退出去再摆回来。
@@ -238,7 +242,6 @@ public class MainActivity extends Activity {
             stopService(new Intent(this, UnlockService.class));
             return;
         }
-        requestNotificationPermissionIfNeeded();
         startForegroundService(new Intent(this, UnlockService.class));
     }
 
@@ -268,8 +271,7 @@ public class MainActivity extends Activity {
                             memo.dueAt = 0;
                             break;
                     }
-                    store.save(all);
-                    refresh();
+                    timeChanged(memo);
                 })
                 .show();
     }
@@ -284,9 +286,60 @@ public class MainActivity extends Activity {
             picked.set(year, month, dayOfMonth, 0, 0, 0);
             picked.set(Calendar.MILLISECOND, 0);
             memo.dueAt = picked.getTimeInMillis();
-            store.save(all);
-            refresh();
+            timeChanged(memo);
         }, c.get(Calendar.YEAR), c.get(Calendar.MONTH), c.get(Calendar.DAY_OF_MONTH)).show();
+    }
+
+    /** 到点提醒：只挑时分，日子还是原来的截止日；没日子就默认今天。 */
+    private void pickTime(Memo memo) {
+        if (memo.dueAt <= 0) {
+            memo.dueAt = Memo.dayOffset(0);
+        }
+        Calendar c = Calendar.getInstance();
+        int hour = memo.timed() ? memo.dueTime / 60 : 9;
+        int minute = memo.timed() ? memo.dueTime % 60 : 0;
+        TimePickerDialog dialog = new TimePickerDialog(this, (view, h, m) -> {
+            memo.dueTime = h * 60 + m;
+            timeChanged(memo);
+        }, hour, minute, true);
+        dialog.setButton(android.content.DialogInterface.BUTTON_NEUTRAL, "不设时间",
+                (d, w) -> {
+                    memo.dueTime = -1;
+                    timeChanged(memo);
+                });
+        dialog.show();
+    }
+
+    private void pickRepeat(Memo memo) {
+        String[] options = {"不重复", "每天", "每周", "每月"};
+        new AlertDialog.Builder(this)
+                .setTitle("多久来一次？")
+                .setItems(options, (dialog, which) -> {
+                    memo.repeat = which;
+                    if (memo.repeat > 0 && memo.dueAt <= 0) {
+                        memo.dueAt = Memo.dayOffset(0);
+                    }
+                    timeChanged(memo);
+                })
+                .show();
+    }
+
+    /** 日期/时间/重复改完统一走这里：存盘、重排闹钟、刷新列表。 */
+    private void timeChanged(Memo memo) {
+        long now = System.currentTimeMillis();
+        if (memo.repeating() && memo.timed() && memo.remindAt() <= now) {
+            long next = memo.nextOccurrenceAfter(now);
+            if (next > 0) {
+                memo.dueAt = Memo.startOfDay(next);
+            }
+        }
+        store.save(all);
+        if (memo.timed()) {
+            ReminderScheduler.scheduleNext(this, memo);
+        } else {
+            ReminderScheduler.cancel(this, memo);
+        }
+        refresh();
     }
 
     /** 点一下：改字。写备忘录最常发生的错就是「写错一个字」，得能改。 */
@@ -312,7 +365,7 @@ public class MainActivity extends Activity {
                 .show();
     }
 
-    /** 长按：截止日、分类、删除都放这里。 */
+    /** 长按：截止日、提醒时间、重复、分类、删除都放这里。 */
     private void showActions(Memo memo) {
         String[] items;
         if (memo.isDone()) {
@@ -320,6 +373,8 @@ public class MainActivity extends Activity {
         } else {
             items = new String[]{
                     "设个截止日",
+                    "设个提醒时间",
+                    "重复",
                     "设个分类",
                     memo.muted ? "让它也弹出来" : "不弹了，只在列表里",
                     "删掉"};
@@ -344,10 +399,18 @@ public class MainActivity extends Activity {
                             return;
                         }
                         if (which == 1) {
-                            pickTag(memo);
+                            pickTime(memo);
                             return;
                         }
                         if (which == 2) {
+                            pickRepeat(memo);
+                            return;
+                        }
+                        if (which == 3) {
+                            pickTag(memo);
+                            return;
+                        }
+                        if (which == 4) {
                             memo.muted = !memo.muted;
                         } else {
                             deleteMemo(memo);
@@ -355,6 +418,11 @@ public class MainActivity extends Activity {
                         }
                     }
                     store.save(all);
+                    if (!memo.isDone() && memo.timed()) {
+                        ReminderScheduler.scheduleNext(this, memo);
+                    } else if (memo.isDone()) {
+                        ReminderScheduler.cancel(this, memo);
+                    }
                     refresh();
                 })
                 .show();
@@ -381,6 +449,7 @@ public class MainActivity extends Activity {
         if (index < 0) {
             return;
         }
+        ReminderScheduler.cancel(this, memo);
         all.remove(index);
         store.save(all);
         refresh();
@@ -392,6 +461,9 @@ public class MainActivity extends Activity {
         undoBar.setOnClickListener(v -> {
             if (lastDeleted != null) {
                 all.add(Math.min(lastDeletedIndex, all.size()), lastDeleted);
+                if (lastDeleted.timed()) {
+                    ReminderScheduler.scheduleNext(this, lastDeleted);
+                }
                 lastDeleted = null;
                 store.save(all);
                 refresh();
@@ -491,8 +563,18 @@ public class MainActivity extends Activity {
             return;
         }
         long now = System.currentTimeMillis();
-        all.add(0, new Memo(now, text, false, now, 0L, 0L, 0L));
+        long dueAt = Memo.dayOffset(0);
+        Memo memo = new Memo(now, text, false, now, 0L, 0L, dueAt);
+        // 写「明天交作业」「7点跑步」就顺手把日子和时间拆出来；没写就是今天。
+        LocalParser.apply(memo, text, now);
+        if (memo.dueAt <= 0) {
+            memo.dueAt = dueAt;
+        }
+        all.add(0, memo);
         store.save(all);
+        if (memo.timed()) {
+            ReminderScheduler.scheduleNext(this, memo);
+        }
         input.setText("");
         refresh();
         list.setSelection(0);
@@ -578,10 +660,19 @@ public class MainActivity extends Activity {
     }
 
     private void requestNotificationPermissionIfNeeded() {
-        if (Build.VERSION.SDK_INT >= 33
-                && checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) {
-            requestPermissions(new String[]{Manifest.permission.POST_NOTIFICATIONS}, 3);
+        if (Build.VERSION.SDK_INT < 33
+                || checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS)
+                == PackageManager.PERMISSION_GRANTED) {
+            return;
         }
+        // 只问一次；用户拒了就去设置里自己开，别每次回首页都弹。
+        if (getSharedPreferences("popmemo", MODE_PRIVATE)
+                .getBoolean("notif_asked", false)) {
+            return;
+        }
+        getSharedPreferences("popmemo", MODE_PRIVATE).edit()
+                .putBoolean("notif_asked", true).apply();
+        requestPermissions(new String[]{Manifest.permission.POST_NOTIFICATIONS}, 3);
     }
 
     private int dp(int value) {

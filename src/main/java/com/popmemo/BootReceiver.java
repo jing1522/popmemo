@@ -10,7 +10,17 @@ public class BootReceiver extends BroadcastReceiver {
 
     @Override
     public void onReceive(Context context, Intent intent) {
-        if (!Settings.canDrawOverlays(context)) {
+        String action = intent == null ? null : intent.getAction();
+        boolean boot = Intent.ACTION_BOOT_COMPLETED.equals(action)
+                || Intent.ACTION_MY_PACKAGE_REPLACED.equals(action);
+        boolean clock = Intent.ACTION_TIME_CHANGED.equals(action)
+                || Intent.ACTION_TIMEZONE_CHANGED.equals(action);
+        // 重启和改时间会清掉闹钟，全部重排一遍；开机顺手补发 12 小时内漏掉的。
+        ReminderScheduler.scheduleAll(context);
+        if (boot || clock) {
+            ReminderScheduler.catchUp(context);
+        }
+        if (!boot || !Settings.canDrawOverlays(context)) {
             return;
         }
         try {

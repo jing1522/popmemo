@@ -1,9 +1,12 @@
 package com.popmemo;
 
+import android.Manifest;
 import android.app.Activity;
+import android.app.AlarmManager;
 import android.app.AlertDialog;
 import android.content.Intent;
 import android.content.SharedPreferences;
+import android.content.pm.PackageManager;
 import android.graphics.Color;
 import android.graphics.Typeface;
 import android.graphics.drawable.GradientDrawable;
@@ -38,6 +41,7 @@ public class SettingsActivity extends Activity {
 
     private static final int REQ_PICK_BG = 7;
     private static final int REQ_PICK_AVATAR = 8;
+    private static final int REQ_NOTIF = 11;
     private static final String BG_FILE = "bg.jpg";
     private static final String AVATAR_FILE = "character.jpg";
     private static final String[] CHAR_STYLES = {"傲娇", "温柔", "严厉", "中二"};
@@ -112,14 +116,18 @@ public class SettingsActivity extends Activity {
 
         String name = prefs.getString("character_name", "");
         boolean popupOn = prefs.getBoolean("popup_enabled", true);
-        int every = Math.max(1, prefs.getInt("popup_every", 5));
-        String everyLabel = every == 1 ? "每次解锁都弹" : "每 " + every + " 次解锁弹一次";
         boolean ballOn = prefs.getBoolean("ball_enabled", true);
+        boolean canNotify = Notifications.canPost(this);
+        AlarmManager am = (AlarmManager) getSystemService(ALARM_SERVICE);
+        boolean exact = Build.VERSION.SDK_INT < 31
+                || (am != null && am.canScheduleExactAlarms());
+
         LinearLayout remind = section("提醒");
         row(remind, "角色提醒…", name.isEmpty() ? "没用角色" : name, this::showCharacterDialog);
-        row(remind, "解锁弹窗", popupOn ? "开" : "关", this::togglePopup);
-        row(remind, "弹窗频率", everyLabel, this::pickPopupEvery);
+        row(remind, "解锁弹窗", popupOn ? "开 · 每天 12:30" : "关", this::togglePopup);
         row(remind, "悬浮球", ballOn ? "开" : "关", this::toggleBall);
+        row(remind, "通知权限", canNotify ? "开" : "没开 · 点我去开", this::openNotificationSettings);
+        row(remind, "精确闹钟", exact ? "准时" : "可能延迟 · 点我去开", this::openExactAlarmSettings);
         row(remind, "上课时间…", "标出有课的时段", () ->
                 startActivity(new Intent(this, TimetableActivity.class)));
 
@@ -210,17 +218,35 @@ public class SettingsActivity extends Activity {
         buildContent();
     }
 
-    /** 解锁几次才弹一次。红卡（今天到期/已过期）不受这个限制，照样弹。 */
-    private void pickPopupEvery() {
-        String[] options = {"1 次（每次都弹）", "2 次", "3 次", "5 次", "10 次"};
-        int[] values = {1, 2, 3, 5, 10};
-        new AlertDialog.Builder(this)
-                .setTitle("解锁几次才弹一次？")
-                .setItems(options, (dialog, which) -> {
-                    prefs.edit().putInt("popup_every", values[which]).apply();
-                    buildContent();
-                })
-                .show();
+    /** 通知权限：没开就当场申请，系统不给弹了就去通知设置。 */
+    private void openNotificationSettings() {
+        if (Build.VERSION.SDK_INT >= 33
+                && checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS)
+                != PackageManager.PERMISSION_GRANTED) {
+            requestPermissions(new String[]{Manifest.permission.POST_NOTIFICATIONS}, REQ_NOTIF);
+            return;
+        }
+        try {
+            startActivity(new Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS)
+                    .putExtra(Settings.EXTRA_APP_PACKAGE, getPackageName()));
+        } catch (Exception e) {
+            startActivity(new Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+                    Uri.parse("package:" + getPackageName())));
+        }
+    }
+
+    /** Android 12 起精确闹钟是单独开关，不打开就只能「大概那个点」响。 */
+    private void openExactAlarmSettings() {
+        if (Build.VERSION.SDK_INT >= 31) {
+            try {
+                startActivity(new Intent(Settings.ACTION_REQUEST_SCHEDULE_EXACT_ALARM,
+                        Uri.parse("package:" + getPackageName())));
+                return;
+            } catch (Exception ignored) {
+            }
+        }
+        startActivity(new Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+                Uri.parse("package:" + getPackageName())));
     }
 
     // ---- 背景 ----
@@ -260,6 +286,14 @@ public class SettingsActivity extends Activity {
             } else {
                 Toast.makeText(this, "这张图读不出来", Toast.LENGTH_SHORT).show();
             }
+        }
+    }
+
+    @Override
+    public void onRequestPermissionsResult(int requestCode, String[] permissions, int[] results) {
+        super.onRequestPermissionsResult(requestCode, permissions, results);
+        if (requestCode == REQ_NOTIF) {
+            buildContent();
         }
     }
 
@@ -426,6 +460,9 @@ public class SettingsActivity extends Activity {
                 .setPositiveButton("清掉", (dialog, which) -> {
                     MemoStore store = new MemoStore(this);
                     List<Memo> all = new ArrayList<>(store.load());
+                    for (Memo memo : all) {
+                        ReminderScheduler.cancel(this, memo);
+                    }
                     if (onlyDone) {
                         for (int i = all.size() - 1; i >= 0; i--) {
                             if (all.get(i).isDone()) {
@@ -436,6 +473,7 @@ public class SettingsActivity extends Activity {
                         all.clear();
                     }
                     store.save(all);
+                    MemoStore.notifyChanged();
                     FloatingBall.refreshCount(this);
                     Toast.makeText(this, "清掉了", Toast.LENGTH_SHORT).show();
                 })

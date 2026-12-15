@@ -5,13 +5,17 @@ import android.content.Intent;
 import android.content.SharedPreferences;
 import android.provider.Settings;
 
+import java.text.SimpleDateFormat;
 import java.util.ArrayList;
+import java.util.Calendar;
 import java.util.Collections;
+import java.util.Date;
 import java.util.List;
+import java.util.Locale;
 
 /**
- * 解锁后要干的事，前台服务和无障碍服务共用同一套。
- * 浮层全进程只有一个实例：两个入口同时触发，也只会弹一次。
+ * 解锁后要干的事：每天 12:30 之后第一次解锁，只摆今天到期/已过期的红卡；
+ * 没有红卡就不弹。浮层全进程只有一个实例：两个入口同时触发，也只会弹一次。
  */
 class DueShower {
 
@@ -21,6 +25,7 @@ class DueShower {
     }
 
     private static final String PREF_SNOOZE_UNTIL = "snooze_until";
+    private static final String PREF_LAST_DAY = "popup_last_day";
 
     private static UnlockOverlay overlay;
 
@@ -41,76 +46,52 @@ class DueShower {
 
         final MemoStore store = new MemoStore(context);
         final List<Memo> all = store.load();
+        final List<Memo> pending = pendingOf(all);
         long now = System.currentTimeMillis();
-        List<Memo> active = new ArrayList<>();
-        for (Memo memo : pendingOf(all)) {
-            // 长期计划（一周以后才到期）不进弹窗，躺列表里；进了 7 天窗口自己冒出来。
-            if (memo.dueAt > 0 && memo.daysLeft(now) > 7) {
-                continue;
+
+        // 只挑红卡：今天到期或已经过期。
+        List<Memo> reds = new ArrayList<>();
+        for (Memo memo : pending) {
+            if (memo.dueAt > 0 && memo.daysLeft(now) <= 0) {
+                reds.add(memo);
             }
-            active.add(memo);
         }
-        if (active.isEmpty()) {
+        if (reds.isEmpty()) {
             if (after != null) {
-                after.onChanged(active);
+                after.onChanged(pending);
             }
             return;
         }
 
-        // 总开关：关了就连红卡也不弹，全靠悬浮球提醒。通知文案照旧刷新。
         if (!prefs.getBoolean("popup_enabled", true)) {
             if (after != null) {
-                after.onChanged(active);
+                after.onChanged(pending);
             }
             return;
         }
 
-        // 弹窗频率：每 every 次解锁才弹一次（默认 5）。
-        // 红卡（今天到期/已过期）不受限——急事照样每次弹，不压。
-        int every = Math.max(1, prefs.getInt("popup_every", 5));
-        if (every > 1) {
-            boolean hasRed = false;
-            for (Memo memo : active) {
-                if (memo.dueAt > 0 && memo.daysLeft(now) <= 0) {
-                    hasRed = true;
-                    break;
-                }
+        Calendar clock = Calendar.getInstance();
+        if (clock.get(Calendar.HOUR_OF_DAY) * 60 + clock.get(Calendar.MINUTE) < 12 * 60 + 30) {
+            if (after != null) {
+                after.onChanged(pending);
             }
-            if (!hasRed) {
-                int count = prefs.getInt("unlock_count", 0) + 1;
-                if (count < every) {
-                    prefs.edit().putInt("unlock_count", count).apply();
-                    if (after != null) {
-                        after.onChanged(active);
-                    }
-                    return;
-                }
-                prefs.edit().putInt("unlock_count", 0).apply();
+            return;
+        }
+        String today = new SimpleDateFormat("yyyy-MM-dd", Locale.CHINA)
+                .format(new Date(now));
+        if (today.equals(prefs.getString(PREF_LAST_DAY, ""))) {
+            if (after != null) {
+                after.onChanged(pending);
             }
+            return;
         }
 
-        Collections.sort(active, (a, b) -> {
-            int ta = tier(a, now);
-            int tb = tier(b, now);
-            if (ta != tb) {
-                return Integer.compare(ta, tb);
-            }
-            // 同一档里，有截止日的先于没截止日的。
-            boolean aDue = a.dueAt > 0;
-            boolean bDue = b.dueAt > 0;
-            if (aDue != bDue) {
-                return aDue ? -1 : 1;
-            }
-            if (aDue) {
-                int byDue = Long.compare(a.dueAt, b.dueAt);
-                if (byDue != 0) {
-                    return byDue;
-                }
-            }
-            return Long.compare(a.lastSeenAt, b.lastSeenAt);
+        Collections.sort(reds, (a, b) -> {
+            int byDue = Long.compare(a.dueAt, b.dueAt);
+            return byDue != 0 ? byDue : Long.compare(a.lastSeenAt, b.lastSeenAt);
         });
 
-        boolean shown = overlay.show(active, new UnlockOverlay.Listener() {
+        boolean shown = overlay.show(reds, new UnlockOverlay.Listener() {
             @Override
             public void onShown(Memo memo) {
                 memo.lastSeenAt = System.currentTimeMillis();
@@ -119,8 +100,17 @@ class DueShower {
 
             @Override
             public void onDone(Memo memo) {
-                memo.doneAt = System.currentTimeMillis();
+                long now = System.currentTimeMillis();
+                boolean kept = memo.rollRepeatForward(Math.max(now, memo.remindAt()));
+                if (!kept) {
+                    memo.doneAt = now;
+                }
                 store.save(all);
+                if (kept) {
+                    ReminderScheduler.scheduleNext(context, memo);
+                } else {
+                    ReminderScheduler.cancel(context, memo);
+                }
                 MemoStore.notifyChanged();
                 FloatingBall.refreshCount(context);
                 if (after != null) {
@@ -144,10 +134,11 @@ class DueShower {
             }
         });
         if (shown) {
+            prefs.edit().putString(PREF_LAST_DAY, today).apply();
             FloatingBall.refreshCount(context);
-            if (after != null) {
-                after.onChanged(active);
-            }
+        }
+        if (after != null) {
+            after.onChanged(pending);
         }
     }
 
@@ -159,23 +150,5 @@ class DueShower {
             }
         }
         return out;
-    }
-
-    /** 0 = 已过期/今天，1 = 三天内，2 = 一周内，3 = 更远或没设。 */
-    private static int tier(Memo memo, long now) {
-        if (memo.dueAt <= 0) {
-            return 3;
-        }
-        int days = memo.daysLeft(now);
-        if (days <= 0) {
-            return 0;
-        }
-        if (days <= 3) {
-            return 1;
-        }
-        if (days <= 7) {
-            return 2;
-        }
-        return 3;
     }
 }
