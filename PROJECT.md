@@ -2,7 +2,7 @@
 
 > 读这份就能直接干活：不要重新 ls / grep 全仓，不要为了「确认环境」重跑编译，不要重新翻代码确认某个功能是否已实现。
 > 只有真要修改某个类时，再按需打开那个文件。
-> 最后核对时间：2026-12-01，HEAD `dbef88c`。
+> 最后核对时间：2026-12-15，HEAD 见 `git log -1`（PopMemo 1.1.0 已提交、已真机验证，tag `popmemo-v1.1.0`）。
 
 ## 1. 这是什么
 
@@ -11,10 +11,10 @@
 | 模块 | 位置 | 是什么 | 规模 | 当前版本 |
 |---|---|---|---|---|
 | **coursebox（课匣 CourseBox）** | `coursebox/` | 课程文件管理器：两级收纳、内容感知归类、导出/备份 | 19 个类 4125 行 | **0.6**（versionCode 6） |
-| **PopMemo** | 仓库根 `src/` | 解锁手机弹重要事项（前台服务 + 悬浮窗）+ 时间格 | 17 个文件 4004 行 | 1.0.0（versionCode 4），tag `popmemo-v1.0.0` |
+| **PopMemo** | 仓库根 `src/` | 解锁手机弹重要事项（前台服务 + 悬浮窗）+ AI 助手 + 到点提醒 + 时间格 | 24 个类约 6900 行 | **1.1.0**（versionCode 5），tag `popmemo-v1.1.0` |
 
-- 两条线并行：**课匣**（`coursebox/`）+ **PopMemo**（根模块 `src/`）。PopMemo 最近改了设置页和悬浮球，**详细交接见第 9 节**。
-- 2026-12-01 已全部提交并推送（HEAD `dbef88c`），工作区只剩未跟踪的原型/素材目录。
+- 两条线并行：**课匣**（`coursebox/`）+ **PopMemo**（根模块 `src/`）。PopMemo 1.1.0 已提交并打 tag，**详细交接见第 9 节**。
+- PopMemo 1.1.0 已本地提交（push 由用户执行）；工作区还有**课匣未提交改动**与未跟踪的原型/素材目录，别动。
 - 仍**只 add 指定文件，绝不 `git add -A`**，避免把原型目录和素材带上去。
 - 用户口径：叫「小工具 / 工具箱」，不要叫「项目 / 软件」。
 
@@ -26,10 +26,10 @@
 ```
 
 - 工具链：JDK 17、Gradle 8.11.1、AGP 8.7.3，无第三方依赖，不依赖 Android Studio。
-- 产物：`coursebox/build/outputs/apk/debug/*.apk`，构建任务会自动留存一份到 `D:\popmemo-releases\coursebox-<版本>-<时间>.apk`。
+- 产物：`coursebox/build/outputs/apk/debug/*.apk`；2026-12-05 起不再抄到 `D:\popmemo-releases\`，构建加 `-x keepApk`。
 - 验证流程：我编译 → 把 APK 路径给用户 → 用户真机试 → 反馈后再改/提交。
 - 有 AVD `popmemo`，adb 在 `D:\qingting\tools\platform-tools\adb.exe`；但本机启动不稳（系统清理会删 `.android` 下的 lock），只当备选，别依赖它验证 UI。
-- UI 全部是 Java 代码动态构建，**没有 layout xml**。改界面去对应 Activity 的 `build*()` 方法里改。
+- 课匣 UI 全是 Java 代码动态构建；PopMemo 主界面用 `src/main/res/layout/activity_main.xml`，浮窗/弹窗/设置仍是代码构建，改界面去对应 Activity 的 `build*()` 方法。
 
 ## 3. 课匣类地图（不用再读源码确认）
 
@@ -105,7 +105,9 @@
 
 ### 9.1 一句话状态
 
-主界面 + 解锁弹窗 + 悬浮球 + 时间格都能日常用。底部改为 待办 / 时间 / 设置 三页；悬浮球支持删除撤销（5 秒）、点条目原地编辑、熄屏隐藏、回桌面轻闪。已提交并推送。
+主界面 + 解锁弹窗 + 悬浮球 + 时间格能日常用；1.1.0 加了 AI 问询/代记、到点精确提醒、每日摘要与周日回顾、整库备份还原。底部仍为 待办 / 时间 / 设置 三页。**1.1.0 已真机验证通过、已提交并打 tag `popmemo-v1.1.0`（push 由用户执行）。**
+
+1.1.0 新增：输入框/悬浮球记一条都会本地解析「今天/明天/周三/下午3点/3:30/30分钟后/1个半小时后/每天/每周X/每月N号」，默认今天并自动排精确闹钟；悬浮球面板重做（两页、条目滑动、原地记一条、撤销条、首次展开一行手势提示），底部有「问 AI」行，可问课表/安排、让它代记（DeepSeek key 在设置页填）；到点发高优先级通知，带「办完 / 稍后10分钟」；12:30 解锁只弹红卡；每日 08:00 后首次解锁推摘要，周日 20:00 后推周回顾；设置页可导出/恢复 JSON 备份（不含 key 和图片）。2026-12-15 补修：月底/闰年/「1个半小时后」类解析、每周起始统一按周一、本地摘要文案、首次展开手势提示。
 
 ### 9.2 构建（根模块就是 PopMemo）
 
@@ -114,25 +116,32 @@
 & "d:\qingting\tools\gradle-8.11.1\bin\gradle.bat" assembleDebug --console=plain
 ```
 
-- 构建成功会自动留存 `D:\popmemo-releases\popmemo-<版本>-<时间戳>.apk`，不用去翻 `build/outputs`。
-- 最新包：`D:\popmemo-releases\popmemo-1.0.0-20261121-1119.apk`（含三页改版与时间格）。
+- **2026-12-05 起**构建加 `-x keepApk`：用户要求一切文件落点只在 `D:\Try` 内，`keepApk` 会往 `D:\popmemo-releases` 抄 APK，已停用。APK 就在 `build/outputs/apk/debug/`。
 - 别为了"确认环境"重跑一遍编译，第一次真要出包再跑。
+- 模拟器：AVD `popmemo` 可无头跑；截图 900x2000 = 物理 1080x2400，tap 坐标 ×1.2。
 
 ### 9.3 类地图（`src/main/java/com/popmemo/`）
 
 | 文件 | 职责 |
 |---|---|
-| `MainActivity` | 主界面：一行输入记一条、列表、点改字 / 长按设截止日和分类·静音·删、已办完折叠、以后折叠、「⋯」→ `SettingsActivity`。`onResume` 里做 `refresh` + `ensureService` + `applyBackground` + `FloatingBall.hide()` |
-| `Memo` | 数据模型：`id/text/tag/dueAt/doneAt/muted` 等；`dueAt=0` = 没设日期，`doneAt>0` = 已办完；有 `isDone()`、`daysLeft(now)`、`dueLabel(now)`、`dayOffset(n)` |
+| `MainActivity` | 主界面：一行输入记一条（走 `LocalParser`）、列表、点改字 / 长按设截止日·提醒时间·重复·分类·静音·删、已办完折叠、以后折叠、「⋯」→ `SettingsActivity`。`onResume` 里做 `refresh` + `ensureService` + `ReminderScheduler.scheduleAll` + 通知权限（只问一次）+ `applyBackground` + `FloatingBall.hide()` |
+| `Memo` | 数据模型：`id/text/tag/dueAt/dueTime/repeat/doneAt/muted/notifiedAt` 等；`dueAt=0` = 没设日期，`dueTime` = 当天分钟数（-1 只到日），`repeat` 0/1/2/3 = 不重复/每天/每周/每月，`doneAt>0` = 已办完；有 `isDone()`、`daysLeft(now)`、`dueLabel(now)`、`dayOffset(n)`、`timed()`、`remindAt()`、`nextOccurrenceAfter` / `rollRepeatForward`、`weekStart(now)` |
 | `MemoStore` | JSON 存 `filesDir`；`load()` / `save(List)`；静态 `setListener` / `notifyChanged` 触发界面刷新 |
-| `DueShower` | 解锁弹窗呈现与过滤（`pendingOf`）。`popup_enabled=false` 直接不弹；`popup_every` 控频率；同一条 30 分钟内不重复 |
+| `DueShower` | 解锁弹窗呈现与过滤（`pendingOf`）。`popup_enabled=false` 直接不弹；每天 12:30 后第一次解锁只弹今天到期/已过期的红卡（`popup_last_day` 当天去重），没有红卡就不弹；办完的重复事项滚到下一次 |
 | `UnlockService` / `UnlockAccessibilityService` | 两条解锁监听路径；无障碍开了就停掉前台服务 |
-| `FloatingBall` | 悬浮球，静态入口 `sync/hide/refreshCount` |
+| `FloatingBall` | 悬浮球，静态入口 `sync/hide/refreshCount`；面板含「问 AI」与首次展开手势提示（`ball_hint_shown`） |
 | `SettingsActivity` | 设置页：外观 / 提醒 / 系统 / 数据 / 关于 五组卡片，另有「上课时间」入口 |
 | `Timetable` / `TimetableActivity` | 今天的时间格（黑白两色）+ 7×12 有课网格 + 三个作息起点，数据存 `timetable.xml` |
-| `BootReceiver` | 开机自启保活 |
+| `BootReceiver` | 开机/应用更新/改时间后重排闹钟；开机且有无障碍悬浮窗权限时拉起 `UnlockService` |
+| `LocalParser` | 自然语言解析日期/时间/重复，写进 `Memo.dueAt/dueTime/repeat`；纯时间已过自动顺延明天，重复任务落到下一次 |
+| `ReminderScheduler` | `AlarmManager` 精确闹钟（无权限退 setAndAllowWhileIdle）；scheduleAll/cancel/snooze/catchUp（12h 补发）/handleFire/handleDone |
+| `ReminderReceiver` | 广播路由 fire / snooze / done / snooze-alarm |
+| `Notifications` | 三条渠道：`reminder_v1`(HIGH)、`digest_v1`、`review_v1`；提醒通知带办完/稍后10分钟 |
+| `AiAssistant` | DeepSeek `deepseek-chat`，带本地课表与待办上下文，返回 `{answer, items[]}`；本地校验时间/条数（≤5），支持撤销 |
+| `DigestManager` | 每日摘要（08:00 后首次解锁一次）+ 周日回顾（20:00 后一次），无 key 走本地摘要 |
+| `BackupHelper` | SAF 导出/恢复 JSON（待办+设置+课表），排除 deepseek_key 与图片 |
 
-新增条目照抄 `FloatingBall.commitAdd` 里的写法即可：`new Memo(now, text, false, now, 0L, 0L, dueAt)`，最后一个是截止时间。
+新增条目照抄 `FloatingBall.commitAdd` 里的写法即可：`new Memo(now, text, false, now, 0L, 0L, dueAt)`，最后一个是截止时间；有时刻再设 `dueTime`（当天分钟数）并 `ReminderScheduler.scheduleNext`。
 
 ### 9.4 悬浮球当前交互（改之前先看这段，别按旧版理解）
 
@@ -141,7 +150,9 @@
 - **两页**：「今天」= 今天到期的 + 已过期的；「以后」= 其余全部待办（明天起的、没设日期的）。
 - **翻页**：点顶部两个小圆点，或在**空白处**横滑。落在条目上的横滑不翻页——靠 `hitRow()` 按下位置判断，实现在 `pageHolder` 的 `onInterceptTouchEvent` 匿名子类里。
 - **条目**：右滑 = 办结，左滑 = 删除；阈值 `dp(96)`，不够就弹回。实现是 `RowSwipe`。
-- **记一条**：底部「＋ 记一条」原地变输入框（不跳主界面），回车/点「存」保存。**今天页存的 → dueAt = 今天；以后页存的 → dueAt = 3 天后**（用户明确要求，别改）。
+- **记一条**：底部「＋ 记一条」原地变输入框（不跳主界面），回车/点「存」保存；文字里的时间会被 `LocalParser` 解出来并排闹钟。**今天页存的 → dueAt = 今天；以后页存的 → dueAt = 3 天后**（用户明确要求，别改）。
+- **问 AI**：条目区下方一行「问 AI：课表、安排，或让我记一条…」，点开输入框（首个 tap 就起键盘）；回答占据条目区，圆点保留；可代记 ≤5 条并带「撤销」。没填 key 时给「去设置填 key」。
+- **提示**：首次展开面板底部有一行「右滑办完 · 左滑删除 · 上下滑换页」，看过一次记 `ball_hint_shown`，之后不再出现。
 - **面板高度**：0 条 = 88dp；每条 +38dp；封顶 280dp 后内部滚动（用户要求"占地要小"）。
 - **焦点**：面板默认 `FLAG_NOT_FOCUSABLE`，打字时用 `setPanelFocusable(true)` 临时放开，不然键盘起不来。
 
@@ -151,21 +162,31 @@
 
 - `character_name` / `character_style` / `character_lines` / `deepseek_key`
 - `ball_enabled`（默认 true）/ `ball_right` / `ball_y`
-- `popup_enabled`（默认 true）/ `popup_every`（默认 5）/ `snooze_until`
+- `popup_enabled`（默认 true）/ `snooze_until`（`popup_every` 已废弃，弹窗固定 12:30 每天一次只弹红卡）
+- `popup_last_day`（12:30 弹窗当天去重）/ `digest_last_day`（每日摘要去重）/ `review_last_week`（周回顾去重）
+- `ai_enabled`（浮窗 AI 条开关）/ `digest_enabled` / `review_enabled` / `notif_asked` / `ball_hint_shown`（首次展开提示只显示一次）
 
 文件：背景 `filesDir/bg.jpg`，角色头像 `filesDir/character.jpg`。
 
-### 9.6 提交状态（2026-12-01）
+### 9.6 提交状态（2026-12-15）
 
-- 设置页、悬浮球重做、三页改版、时间格都已提交并推送（HEAD `dbef88c`）。
+- 用户真机验证 1.1.0 通过（「可以了，实验了，还可以」），已按功能点拆提交并打 tag `popmemo-v1.1.0`：
+  - `2902ed6` feat: 到点提醒与自然语言日期解析，支持重复
+  - `e513bcb` feat: 悬浮球面板重做，加问 AI 与代记
+  - `b897d5b` feat: 整库备份还原，设置页可导出与恢复
+  - `b70b652` feat: 每日摘要与周日回顾，没填 key 时走本地版
+  - `84c82cf` fix: 从时间页或设置页返回后恢复悬浮球
+- `SettingsActivity` 按功能段分步入库，每个提交前都用临时导出目录编译验证过；push 由用户执行（尚未 push）。
 - 后续照第 6 节规则：一个功能点一个提交，只 add 指定文件，不 `git add -A`。
 
-### 9.7 待办（按优先级，用户认同方向）
+### 9.7 待办
 
-1. **数据能进能出**：课匣已有整库 zip 备份/还原；PopMemo 仍只有共享偏好，清数据不可撤销。
-2. **「今天/以后」改成顶部 tab**——现在条目一多就没空白，空白处滑翻页会失效，且与条目滑动抢手势。
-3. 三个入口（主界面 / 悬浮球 / 弹窗）主次没在界面上体现。
-4. 工程债：UI 全代码拼、逻辑散在各 Activity。
+1. 真实 DeepSeek key 下的 AI 问答/代记与摘要联调（模拟器只验了无 key 路径）。
+2. 12:30 红卡弹窗与摘要/周回顾的到点触发记录（真机已验证基本流程，时点触发未逐项留证）。
+3. **「今天/以后」改成顶部 tab**——条目一多没空白，空白处横滑翻页会失效，且与条目滑动抢手势（旧账，未动）。
+4. 三个入口（主界面 / 悬浮球 / 弹窗）主次没在界面上体现。
+5. 工程债：UI 全代码拼、逻辑散在各 Activity。
+6. 暂缓待拍板（2026-12-14 诊断）：混池 P0 默认日期、提醒「稍后 10 分钟」与常驻「静默 1 小时」是否统一、习惯学习。
 
 ### 9.8 用户对 PopMemo 的口味
 
@@ -211,7 +232,7 @@
 
 ### 并行前的唯一前置条件
 
-工作区现在压着 P5 的未提交改动（设置页 + 悬浮球重做）。**先让用户真机验证并提交掉，再开第二个 AI 并行**；否则两个 AI 都在脏工作区上，谁都分不清哪行是谁的。
+PopMemo 1.1.0 已于 2026-12-15 真机验证通过并提交（tag `popmemo-v1.1.0`），前置条件已满足；工作区现在只剩课匣未提交改动，开第二个 AI 只许动根 `src/` 与根 `*.md`，别碰 `coursebox/`。
 
 ## 11. 课匣改动日志
 
