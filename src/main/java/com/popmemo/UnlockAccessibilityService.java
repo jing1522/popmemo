@@ -28,7 +28,10 @@ public class UnlockAccessibilityService extends AccessibilityService {
             @Override
             public void onReceive(Context context, Intent intent) {
                 if (Intent.ACTION_USER_PRESENT.equals(intent.getAction())) {
+                    ReminderScheduler.scheduleAll(context);
+                    ReminderScheduler.catchUp(context);
                     DueShower.show(context, null);
+                    DigestManager.check(context);
                 }
             }
         };

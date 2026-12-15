@@ -46,7 +46,10 @@ public class UnlockService extends Service {
             @Override
             public void onReceive(Context context, Intent intent) {
                 if (Intent.ACTION_USER_PRESENT.equals(intent.getAction())) {
+                    ReminderScheduler.scheduleAll(context);
+                    ReminderScheduler.catchUp(context);
                     DueShower.show(context, pending -> updateNotification(pending));
+                    DigestManager.check(context);
                 }
             }
         };

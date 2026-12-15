@@ -126,6 +126,8 @@ public class SettingsActivity extends Activity {
         boolean popupOn = prefs.getBoolean("popup_enabled", true);
         boolean ballOn = prefs.getBoolean("ball_enabled", true);
         boolean aiOn = prefs.getBoolean("ai_enabled", true);
+        boolean digestOn = prefs.getBoolean("digest_enabled", true);
+        boolean reviewOn = prefs.getBoolean("review_enabled", true);
         boolean keyFilled = !prefs.getString("deepseek_key", "").trim().isEmpty();
         boolean canNotify = Notifications.canPost(this);
         AlarmManager am = (AlarmManager) getSystemService(ALARM_SERVICE);
@@ -135,6 +137,8 @@ public class SettingsActivity extends Activity {
         LinearLayout ai = section("AI 助理");
         row(ai, "DeepSeek Key…", keyFilled ? "已填" : "没填，AI 用不了", this::showAiDialog);
         row(ai, "浮窗里的 AI 条", aiOn ? "开" : "关", this::toggleAi);
+        row(ai, "每日摘要", digestOn ? "开 · 每天" : "关", this::toggleDigest);
+        row(ai, "周日回顾", reviewOn ? "开 · 周日" : "关", this::toggleReview);
 
         LinearLayout remind = section("提醒");
         row(remind, "角色提醒…", name.isEmpty() ? "没用角色" : name, this::showCharacterDialog);
@@ -242,6 +246,18 @@ public class SettingsActivity extends Activity {
             showAiDialog();
             return;
         }
+        buildContent();
+    }
+
+    private void toggleDigest() {
+        boolean now = !prefs.getBoolean("digest_enabled", true);
+        prefs.edit().putBoolean("digest_enabled", now).apply();
+        buildContent();
+    }
+
+    private void toggleReview() {
+        boolean now = !prefs.getBoolean("review_enabled", true);
+        prefs.edit().putBoolean("review_enabled", now).apply();
         buildContent();
     }
 
@@ -639,8 +655,10 @@ public class SettingsActivity extends Activity {
     private void showAbout() {
         new AlertDialog.Builder(this)
                 .setTitle("PopMemo " + version())
-                .setMessage("解锁就摆出没办完的事，一划处理掉。\n\n"
-                        + "数据只存在这台手机上，不联网、不上传。")
+                .setMessage("解锁就摆出没办完的事，一划处理掉；写一句就记下，"
+                        + "认得出「明天」「周三下午三点」这种话。\n\n"
+                        + "数据默认只在这台手机上。只有你主动问 AI 或开摘要时，"
+                        + "当前待办和课表时间才会发给 DeepSeek；图片、角色台词不会发。")
                 .setPositiveButton("知道了", null)
                 .show();
     }
