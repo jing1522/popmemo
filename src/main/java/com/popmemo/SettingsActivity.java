@@ -27,11 +27,17 @@ import android.widget.ScrollView;
 import android.widget.TextView;
 import android.widget.Toast;
 
+import java.io.ByteArrayOutputStream;
 import java.io.File;
 import java.io.FileOutputStream;
 import java.io.InputStream;
+import java.io.OutputStream;
+import java.nio.charset.StandardCharsets;
+import java.text.SimpleDateFormat;
 import java.util.ArrayList;
+import java.util.Date;
 import java.util.List;
+import java.util.Locale;
 
 /**
  * 主界面 ⋯ 打开的设置页：分组列表，不再把功能全堆在一条平铺菜单里。
@@ -41,6 +47,8 @@ public class SettingsActivity extends Activity {
 
     private static final int REQ_PICK_BG = 7;
     private static final int REQ_PICK_AVATAR = 8;
+    private static final int REQ_EXPORT = 9;
+    private static final int REQ_IMPORT = 10;
     private static final int REQ_NOTIF = 11;
     private static final String BG_FILE = "bg.jpg";
     private static final String AVATAR_FILE = "character.jpg";
@@ -141,6 +149,8 @@ public class SettingsActivity extends Activity {
         row(system, "后台保活…", "解锁监听 / 电池优化 / 自启动", this::showKeepAlive);
 
         LinearLayout data = section("数据");
+        row(data, "导出备份…", "待办 + 课表 + 设置", this::exportBackup);
+        row(data, "从备份恢复…", "会覆盖现在的数据", this::importBackup);
         row(data, "清空已经办完的", null, () -> confirmClear(true));
         row(data, "清空全部记录", null, () -> confirmClear(false));
 
@@ -324,6 +334,15 @@ public class SettingsActivity extends Activity {
     protected void onActivityResult(int requestCode, int resultCode, Intent data) {
         super.onActivityResult(requestCode, resultCode, data);
         if (resultCode != RESULT_OK || data == null || data.getData() == null) {
+            return;
+        }
+        Uri uri = data.getData();
+        if (requestCode == REQ_EXPORT) {
+            handleExport(uri);
+            return;
+        }
+        if (requestCode == REQ_IMPORT) {
+            handleImport(uri);
             return;
         }
         if (requestCode == REQ_PICK_BG) {
@@ -521,6 +540,90 @@ public class SettingsActivity extends Activity {
                     Toast.makeText(this, "清掉了", Toast.LENGTH_SHORT).show();
                 })
                 .show();
+    }
+
+    // ---- 备份 ----
+
+    private void exportBackup() {
+        Intent intent = new Intent(Intent.ACTION_CREATE_DOCUMENT);
+        intent.addCategory(Intent.CATEGORY_OPENABLE);
+        intent.setType("application/json");
+        String stamp = new SimpleDateFormat("yyyyMMdd-HHmm", Locale.CHINA)
+                .format(new Date());
+        intent.putExtra(Intent.EXTRA_TITLE, "popmemo-" + stamp + ".json");
+        try {
+            startActivityForResult(intent, REQ_EXPORT);
+        } catch (Exception e) {
+            Toast.makeText(this, "打不开文件选择器", Toast.LENGTH_SHORT).show();
+        }
+    }
+
+    private void importBackup() {
+        Intent intent = new Intent(Intent.ACTION_OPEN_DOCUMENT);
+        intent.addCategory(Intent.CATEGORY_OPENABLE);
+        intent.setType("*/*");
+        try {
+            startActivityForResult(intent, REQ_IMPORT);
+        } catch (Exception e) {
+            Toast.makeText(this, "打不开文件选择器", Toast.LENGTH_SHORT).show();
+        }
+    }
+
+    private void handleExport(Uri uri) {
+        try (OutputStream out = getContentResolver().openOutputStream(uri)) {
+            if (out == null) {
+                throw new Exception();
+            }
+            out.write(BackupHelper.export(this).getBytes(StandardCharsets.UTF_8));
+            Toast.makeText(this, "备份好了", Toast.LENGTH_SHORT).show();
+        } catch (Exception e) {
+            Toast.makeText(this, "写入失败，换个位置试试", Toast.LENGTH_SHORT).show();
+        }
+    }
+
+    private void handleImport(Uri uri) {
+        final String json;
+        try {
+            json = readText(uri);
+        } catch (Exception e) {
+            Toast.makeText(this, "这个文件读不出来", Toast.LENGTH_SHORT).show();
+            return;
+        }
+        new AlertDialog.Builder(this)
+                .setTitle("恢复这份备份？")
+                .setMessage("会覆盖现在的待办、课表和设置。DeepSeek key 会保留。")
+                .setNegativeButton("算了", null)
+                .setPositiveButton("恢复", (d, w) -> {
+                    try {
+                        for (Memo memo : new MemoStore(this).load()) {
+                            ReminderScheduler.cancel(this, memo);
+                        }
+                        BackupHelper.restore(this, json);
+                        ReminderScheduler.scheduleAll(this);
+                        MemoStore.notifyChanged();
+                        FloatingBall.refreshCount(this);
+                        buildContent();
+                        Toast.makeText(this, "恢复好了", Toast.LENGTH_SHORT).show();
+                    } catch (Exception e) {
+                        Toast.makeText(this, "这份备份读不了", Toast.LENGTH_SHORT).show();
+                    }
+                })
+                .show();
+    }
+
+    private String readText(Uri uri) throws Exception {
+        try (InputStream in = getContentResolver().openInputStream(uri)) {
+            if (in == null) {
+                throw new Exception();
+            }
+            ByteArrayOutputStream out = new ByteArrayOutputStream();
+            byte[] buffer = new byte[8192];
+            int n;
+            while ((n = in.read(buffer)) > 0) {
+                out.write(buffer, 0, n);
+            }
+            return new String(out.toByteArray(), StandardCharsets.UTF_8);
+        }
     }
 
     // ---- 关于 ----
