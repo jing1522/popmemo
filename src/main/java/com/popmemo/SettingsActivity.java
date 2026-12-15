@@ -117,10 +117,16 @@ public class SettingsActivity extends Activity {
         String name = prefs.getString("character_name", "");
         boolean popupOn = prefs.getBoolean("popup_enabled", true);
         boolean ballOn = prefs.getBoolean("ball_enabled", true);
+        boolean aiOn = prefs.getBoolean("ai_enabled", true);
+        boolean keyFilled = !prefs.getString("deepseek_key", "").trim().isEmpty();
         boolean canNotify = Notifications.canPost(this);
         AlarmManager am = (AlarmManager) getSystemService(ALARM_SERVICE);
         boolean exact = Build.VERSION.SDK_INT < 31
                 || (am != null && am.canScheduleExactAlarms());
+
+        LinearLayout ai = section("AI 助理");
+        row(ai, "DeepSeek Key…", keyFilled ? "已填" : "没填，AI 用不了", this::showAiDialog);
+        row(ai, "浮窗里的 AI 条", aiOn ? "开" : "关", this::toggleAi);
 
         LinearLayout remind = section("提醒");
         row(remind, "角色提醒…", name.isEmpty() ? "没用角色" : name, this::showCharacterDialog);
@@ -218,6 +224,17 @@ public class SettingsActivity extends Activity {
         buildContent();
     }
 
+    private void toggleAi() {
+        boolean now = !prefs.getBoolean("ai_enabled", true);
+        prefs.edit().putBoolean("ai_enabled", now).apply();
+        if (now && prefs.getString("deepseek_key", "").trim().isEmpty()) {
+            Toast.makeText(this, "AI 条开了，但还差一个 key", Toast.LENGTH_SHORT).show();
+            showAiDialog();
+            return;
+        }
+        buildContent();
+    }
+
     /** 通知权限：没开就当场申请，系统不给弹了就去通知设置。 */
     private void openNotificationSettings() {
         if (Build.VERSION.SDK_INT >= 33
@@ -247,6 +264,41 @@ public class SettingsActivity extends Activity {
         }
         startActivity(new Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
                 Uri.parse("package:" + getPackageName())));
+    }
+
+    /** DeepSeek key 单独一栏，不再塞在角色头像对话框里。 */
+    private void showAiDialog() {
+        LinearLayout box = new LinearLayout(this);
+        box.setOrientation(LinearLayout.VERTICAL);
+        box.setPadding(dp(20), dp(4), dp(20), 0);
+
+        TextView note = new TextView(this);
+        note.setText("只存在这台手机上。你问 AI 或开摘要时，当前待办和课表时间会发给 DeepSeek；"
+                + "图片、角色台词不会发。");
+        note.setTextSize(13f);
+        note.setTextColor(TEXT_DIM);
+        note.setLineSpacing(dp(2), 1f);
+        box.addView(note);
+
+        final EditText keyInput = new EditText(this);
+        keyInput.setHint("sk-...");
+        keyInput.setText(prefs.getString("deepseek_key", ""));
+        keyInput.setSingleLine();
+        keyInput.setInputType(InputType.TYPE_CLASS_TEXT
+                | InputType.TYPE_TEXT_VARIATION_VISIBLE_PASSWORD);
+        box.addView(keyInput);
+
+        new AlertDialog.Builder(this)
+                .setTitle("AI 助理")
+                .setView(box)
+                .setNegativeButton("算了", null)
+                .setPositiveButton("保存", (d, w) -> {
+                    prefs.edit()
+                            .putString("deepseek_key", keyInput.getText().toString().trim())
+                            .apply();
+                    buildContent();
+                })
+                .show();
     }
 
     // ---- 背景 ----
@@ -350,14 +402,6 @@ public class SettingsActivity extends Activity {
         linesInput.setGravity(Gravity.TOP);
         box.addView(linesInput);
 
-        final EditText keyInput = new EditText(this);
-        keyInput.setHint("DeepSeek API Key（填了就用 AI 现场编台词，事项会发给 DeepSeek）");
-        keyInput.setText(prefs.getString("deepseek_key", ""));
-        keyInput.setSingleLine();
-        keyInput.setInputType(InputType.TYPE_CLASS_TEXT
-                | InputType.TYPE_TEXT_VARIATION_VISIBLE_PASSWORD);
-        box.addView(keyInput);
-
         LinearLayout avatarRow = new LinearLayout(this);
         avatarRow.setOrientation(LinearLayout.HORIZONTAL);
         avatarRow.setGravity(Gravity.CENTER_VERTICAL);
@@ -399,7 +443,6 @@ public class SettingsActivity extends Activity {
                             .putString("character_name", nameInput.getText().toString().trim())
                             .putInt("character_style", style[0])
                             .putString("character_lines", linesInput.getText().toString())
-                            .putString("deepseek_key", keyInput.getText().toString().trim())
                             .apply();
                     buildContent();
                 })

@@ -10,11 +10,13 @@ import android.graphics.Color;
 import android.graphics.PixelFormat;
 import android.graphics.Typeface;
 import android.graphics.drawable.GradientDrawable;
-import android.provider.Settings;
+import android.os.Build;
 import android.os.Handler;
 import android.os.Looper;
+import android.provider.Settings;
 import android.text.TextUtils;
 import android.view.Gravity;
+import android.view.HapticFeedbackConstants;
 import android.view.KeyEvent;
 import android.view.MotionEvent;
 import android.view.View;
@@ -31,21 +33,22 @@ import android.widget.Toast;
 
 import java.text.SimpleDateFormat;
 import java.util.ArrayList;
+import java.util.Calendar;
 import java.util.Date;
 import java.util.List;
 import java.util.Locale;
 
 /**
  * 贴在屏幕边上的小圆球：一直在，数字是今天还剩几件事。
- * 点开是个小面板，上下滑翻两页：今天到期/过期的事、一周以外的长期计划，能直接跳去记一条。
- * 解锁弹窗管「催」，它管「随时看一眼」，俩互补。
- * 哪个服务活着谁就调 sync() 把它摆出来（幂等）；主界面打开时收起来，不碍事。
+ * 点开是个小面板，两个圆点翻页：今天到期/过期的事、一周以外的长期计划。
+ * 面板底下多了一行 AI：可以问课表，也可以一句话让它记提醒。
  */
 public class FloatingBall {
 
     private static final String PREF_ENABLED = "ball_enabled";
     private static final String PREF_RIGHT = "ball_right";
     private static final String PREF_Y = "ball_y";
+    private static final String PREF_HINT_SHOWN = "ball_hint_shown";
 
     private static final int BALL_BG = 0xCC24242A;
     private static final int PANEL_TOP = 0xFFF7F6FB;
@@ -55,6 +58,11 @@ public class FloatingBall {
     private static final int URGENT = 0xFFFF453A;
     private static final int ACCENT = 0xFF0A84FF;
 
+    private static final int HAPTIC_TAP = HapticFeedbackConstants.KEYBOARD_TAP;
+    private static final int HAPTIC_OK = Build.VERSION.SDK_INT >= 30
+            ? HapticFeedbackConstants.CONFIRM : HapticFeedbackConstants.KEYBOARD_TAP;
+    private static final int HAPTIC_FAIL = HapticFeedbackConstants.LONG_PRESS;
+
     private static FloatingBall instance;
 
     private final Context context;
@@ -63,14 +71,17 @@ public class FloatingBall {
 
     private TextView ball;
     private View panel;
+    private LinearLayout boxView;
     private TextView title;
     private FrameLayout pageHolder;
+    private FrameLayout aiHolder;
     private FrameLayout bottomHolder;
     private TextView dotToday;
     private TextView dotLater;
     private int currentPage = -1;
     /** 已滑走、还在等「撤销」到期的那条：先别画出来 */
     private long pendingDeleteId = -1;
+    private Memo pendingDeleteMemo;
     private final int screenWidth;
     private final int screenHeight;
     /** 主界面是否在前台（自己家不摆球） */
@@ -80,6 +91,14 @@ public class FloatingBall {
     private List<Memo> pendingDelete;
     private final Handler ui = new Handler(Looper.getMainLooper());
     private BroadcastReceiver screenReceiver;
+
+    private boolean inputMode;
+    private boolean answerMode;
+    private int askSeq;
+    private int normalTopMargin;
+    private List<Memo> lastCreated = new ArrayList<>();
+    private TextView createdView;
+    private TextView undoView;
 
     private FloatingBall(Context context) {
         this.context = context;
@@ -293,6 +312,7 @@ public class FloatingBall {
         backdrop.setOnClickListener(v -> removePanel());
 
         LinearLayout box = new LinearLayout(context);
+        boxView = box;
         box.setOrientation(LinearLayout.VERTICAL);
         int pad = dp(14);
         box.setPadding(pad, pad, pad, pad);
@@ -325,6 +345,9 @@ public class FloatingBall {
 
             @Override
             public boolean onInterceptTouchEvent(MotionEvent ev) {
+                if (answerMode || inputMode) {
+                    return super.onInterceptTouchEvent(ev);
+                }
                 switch (ev.getActionMasked()) {
                     case MotionEvent.ACTION_DOWN:
                         downX = ev.getRawX();
@@ -367,11 +390,37 @@ public class FloatingBall {
         dots.setGravity(Gravity.CENTER);
         dotToday = dot();
         dotLater = dot();
-        dotToday.setOnClickListener(v -> showPage(0));
-        dotLater.setOnClickListener(v -> showPage(1));
+        dotToday.setOnClickListener(v -> {
+            if (inputMode) {
+                return;
+            }
+            haptic(v, HAPTIC_TAP);
+            if (answerMode) {
+                clearAnswer();
+            }
+            showPage(0);
+        });
+        dotLater.setOnClickListener(v -> {
+            if (inputMode) {
+                return;
+            }
+            haptic(v, HAPTIC_TAP);
+            if (answerMode) {
+                clearAnswer();
+            }
+            showPage(1);
+        });
         dots.addView(dotToday);
         dots.addView(dotLater);
         box.addView(dots);
+
+        // AI 条：平时一行，点开才变输入框；不挤掉原来的圆点和底部入口。
+        aiHolder = new FrameLayout(context);
+        LinearLayout.LayoutParams aiParams = new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT);
+        aiParams.topMargin = dp(2);
+        box.addView(aiHolder, aiParams);
+        showAiRow();
 
         currentPage = -1;
         showPage(0);
@@ -384,13 +433,29 @@ public class FloatingBall {
         box.addView(bottomHolder, bottomParams);
         showActionsRow();
 
+        // 第一次展开才在底部留一行手势提示，看过一次就不再出现。
+        boolean showHint = !prefs.getBoolean(PREF_HINT_SHOWN, false);
+        if (showHint) {
+            TextView hint = new TextView(context);
+            hint.setText("右滑办完 · 左滑删除 · 上下滑换页");
+            hint.setTextColor(TEXT_DIM);
+            hint.setTextSize(12);
+            hint.setGravity(Gravity.CENTER);
+            hint.setSingleLine(true);
+            LinearLayout.LayoutParams hintParams = new LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT);
+            hintParams.topMargin = dp(2);
+            box.addView(hint, hintParams);
+        }
+
         FrameLayout.LayoutParams boxParams = new FrameLayout.LayoutParams(
                 Math.round(screenWidth * 0.8f), FrameLayout.LayoutParams.WRAP_CONTENT);
         boolean right = prefs.getBoolean(PREF_RIGHT, true);
         boxParams.gravity = Gravity.TOP | (right ? Gravity.END : Gravity.START);
         // 贴着球的高度出来，但别顶到天花板也别掉出下半屏。
-        boxParams.topMargin = clamp(prefs.getInt(PREF_Y, screenHeight / 3) - dp(30),
+        normalTopMargin = clamp(prefs.getInt(PREF_Y, screenHeight / 3) - dp(30),
                 dp(24), screenHeight / 2);
+        boxParams.topMargin = normalTopMargin;
         int sideMargin = dp(56);
         if (right) {
             boxParams.rightMargin = sideMargin;
@@ -412,11 +477,18 @@ public class FloatingBall {
         } catch (Exception e) {
             panel = null;
         }
+        if (panel != null && showHint) {
+            prefs.edit().putBoolean(PREF_HINT_SHOWN, true).apply();
+        }
     }
 
     private void removePanel() {
-        // 关面板时把还没超时的删除落盘，别让「删了」变成「没删」
-        flushPendingDelete();
+        askSeq++;
+        answerMode = false;
+        inputMode = false;
+        lastCreated.clear();
+        createdView = null;
+        undoView = null;
         if (panel != null) {
             // 输入框还开着的话，键盘一起收。
             InputMethodManager imm =
@@ -430,6 +502,14 @@ public class FloatingBall {
             }
             panel = null;
         }
+        pageHolder = null;
+        aiHolder = null;
+        bottomHolder = null;
+        boxView = null;
+        title = null;
+        dotToday = null;
+        dotLater = null;
+        // 删除的 5 秒后悔时间不因为关面板而提前结束，让 commitUndo 自己收尾。
     }
 
     private TextView dot() {
@@ -458,23 +538,24 @@ public class FloatingBall {
 
     /** 翻到指定页：上下滑入滑出；圆点和标题跟着换。 */
     private void showPage(int page) {
-        if (page == currentPage || pageHolder == null) {
+        if (pageHolder == null || page == currentPage) {
             return;
         }
         int oldPage = currentPage;
         int dir = oldPage < 0 ? 0 : (page > oldPage ? -1 : 1); // 去「以后」从上面下来，回「今天」从下面上来
         currentPage = page;
+        if (oldPage >= 0) {
+            haptic(dotToday, HAPTIC_TAP);
+        }
 
-        String date = new SimpleDateFormat("M月d日 EEEE", Locale.getDefault()).format(new Date());
+        String date = new SimpleDateFormat("M月d日 EEEE", Locale.CHINA).format(new Date());
         title.setText(page == 0 ? "今天 · " + date : "以后 · " + later().size() + " 件");
         dotToday.setTextColor(page == 0 ? ACCENT : TEXT_DIM);
         dotLater.setTextColor(page == 1 ? ACCENT : TEXT_DIM);
 
         // 面板跟着内容长高：事少就小，顶天 dp(280) 再自己滚。
         int count = page == 0 ? today().size() : later().size();
-        ViewGroup.LayoutParams holderParams = pageHolder.getLayoutParams();
-        holderParams.height = count <= 0 ? dp(88) : Math.min(dp(280), dp(38) * count + dp(16));
-        pageHolder.setLayoutParams(holderParams);
+        setPageHeight(count <= 0 ? dp(88) : Math.min(dp(280), dp(38) * count + dp(16)));
 
         final View next = page == 0 ? buildTodayPage() : buildLaterPage();
         View old = pageHolder.getChildCount() > 0 ? pageHolder.getChildAt(0) : null;
@@ -503,8 +584,7 @@ public class FloatingBall {
         rows.setOrientation(LinearLayout.VERTICAL);
         long now = System.currentTimeMillis();
         for (Memo memo : today) {
-            String label = memo.dueLabel(now);
-            rows.addView(swipeRow(memo, (label == null ? "" : label + " · ") + memo.text,
+            rows.addView(swipeRow(memo, todayLine(memo, now),
                     memo.daysLeft(now) < 0 ? URGENT : TEXT_MAIN));
         }
         return inScroll(rows);
@@ -519,10 +599,50 @@ public class FloatingBall {
         rows.setOrientation(LinearLayout.VERTICAL);
         long now = System.currentTimeMillis();
         for (Memo memo : later) {
-            String suffix = memo.dueAt > 0 ? " · " + memo.daysLeft(now) + " 天后" : "";
-            rows.addView(swipeRow(memo, memo.text + suffix, TEXT_MAIN));
+            rows.addView(swipeRow(memo, laterLine(memo, now), TEXT_MAIN));
         }
         return inScroll(rows);
+    }
+
+    /** 原文里已经写了时间就不再重复补一个；过期只补「过期几天」。 */
+    private String todayLine(Memo memo, long now) {
+        String text = memo.text;
+        if (memo.timed() && !hasClock(text, memo.dueTime)) {
+            text = text + " · " + Timetable.hm(memo.dueTime);
+        }
+        int days = memo.daysLeft(now);
+        return days < 0 ? "过期 " + (-days) + " 天 · " + text : text;
+    }
+
+    private String laterLine(Memo memo, long now) {
+        if (memo.dueAt <= 0) {
+            return memo.text;
+        }
+        int days = memo.daysLeft(now);
+        String date;
+        if (days == 1) {
+            date = "明天";
+        } else if (days <= 7) {
+            date = days + "天后";
+        } else {
+            Calendar c = Calendar.getInstance();
+            c.setTimeInMillis(memo.dueAt);
+            date = (c.get(Calendar.MONTH) + 1) + "月" + c.get(Calendar.DAY_OF_MONTH) + "日";
+        }
+        String text = memo.text;
+        if (memo.timed()) {
+            String hm = Timetable.hm(memo.dueTime);
+            if (!hasClock(text, memo.dueTime)) {
+                date = date + " " + hm;
+            }
+        }
+        return date + " · " + text;
+    }
+
+    private boolean hasClock(String text, int minutes) {
+        return text.contains(Timetable.hm(minutes))
+                || text.contains(String.format(Locale.CHINA, "%d:%02d",
+                minutes / 60, minutes % 60));
     }
 
     /** 能滑走的条目：右滑 = 办结，左滑 = 删除。 */
@@ -587,7 +707,7 @@ public class FloatingBall {
 
     /** 数据变了原地重画当前页（不走翻页动画），标题和球上的数字一起更新。 */
     private void refreshPage() {
-        if (pageHolder == null || currentPage < 0) {
+        if (pageHolder == null || currentPage < 0 || answerMode) {
             return;
         }
         int page = currentPage;
@@ -595,10 +715,302 @@ public class FloatingBall {
         showPage(page);
     }
 
+    // ---- AI 条 ----
+
+    /** 平时那行「问 AI」；关掉 AI 就整行收起。 */
+    private void showAiRow() {
+        if (aiHolder == null) {
+            return;
+        }
+        boolean enabled = prefs.getBoolean("ai_enabled", true);
+        aiHolder.setVisibility(enabled ? View.VISIBLE : View.GONE);
+        if (!enabled) {
+            return;
+        }
+        aiHolder.removeAllViews();
+        TextView row = actionText("问 AI：课表、安排，或让我记一条…", ACCENT);
+        row.setTypeface(Typeface.DEFAULT);
+        row.setTextSize(13);
+        row.setSingleLine();
+        row.setEllipsize(TextUtils.TruncateAt.END);
+        row.setPadding(dp(2), dp(8), dp(2), dp(8));
+        row.setOnClickListener(v -> {
+            haptic(v, HAPTIC_TAP);
+            showAskInput();
+        });
+        aiHolder.addView(row);
+    }
+
+    /** 点开 AI：面板上移、内容区收小，键盘不盖输入框。 */
+    private void showAskInput() {
+        if (aiHolder == null || bottomHolder == null) {
+            return;
+        }
+        askSeq++;
+        flushPendingDelete();
+        inputMode = true;
+        bottomHolder.setVisibility(View.GONE);
+        setPanelTopMargin(dp(24));
+        setPageHeight(dp(96));
+        aiHolder.removeAllViews();
+
+        LinearLayout row = new LinearLayout(context);
+        row.setOrientation(LinearLayout.HORIZONTAL);
+        row.setGravity(Gravity.CENTER_VERTICAL);
+
+        final EditText input = new EditText(context);
+        input.setHint("问课表、安排，或让我记一条");
+        input.setTextSize(15);
+        input.setSingleLine();
+        input.setOnEditorActionListener((v, actionId, event) -> {
+            boolean done = actionId == EditorInfo.IME_ACTION_DONE;
+            boolean enter = event != null
+                    && event.getKeyCode() == KeyEvent.KEYCODE_ENTER
+                    && event.getAction() == KeyEvent.ACTION_DOWN;
+            if (done || enter) {
+                sendAsk(input);
+                return true;
+            }
+            return false;
+        });
+        row.addView(input, new LinearLayout.LayoutParams(
+                0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
+
+        TextView send = actionText("问", ACCENT);
+        send.setGravity(Gravity.END);
+        send.setOnClickListener(v -> sendAsk(input));
+        row.addView(send);
+
+        TextView cancel = actionText("×", TEXT_DIM);
+        cancel.setPadding(dp(10), dp(8), 0, dp(8));
+        cancel.setOnClickListener(v -> {
+            leaveInputMode();
+            if (answerMode) {
+                exitAnswer();
+            } else {
+                refreshPage();
+            }
+        });
+        row.addView(cancel);
+
+        aiHolder.addView(row);
+        setPanelFocusable(true);
+        input.requestFocus();
+        showIme(input);
+    }
+
+    private void sendAsk(EditText input) {
+        String question = input.getText().toString().trim();
+        if (question.isEmpty()) {
+            return;
+        }
+        final int seq = ++askSeq;
+        haptic(input, HAPTIC_TAP);
+        leaveInputMode();
+        showAnswer("正在问 AI…", null, null, 0);
+        showThinkingRow();
+
+        AiAssistant.ask(context, question, result -> {
+            if (seq != askSeq || panel == null) {
+                return;
+            }
+            if (result.error != null) {
+                showAnswer(errorText(result.error), null, result.error, 0);
+                haptic(aiHolder, HAPTIC_FAIL);
+                return;
+            }
+            AiAssistant.Created created = AiAssistant.createMemos(context, result.items);
+            String text = result.answer;
+            if (text.isEmpty()) {
+                text = created.memos.isEmpty() ? "没听明白，换个说法再试。" : "记好了。";
+            }
+            if (created.skipped > 0) {
+                text += "\n有 " + created.skipped + " 条时间没说清，没记。";
+            }
+            lastCreated = created.memos;
+            showAnswer(text, created.memos, null, created.skipped);
+            updateCount();
+            haptic(aiHolder, created.skipped > 0 ? HAPTIC_FAIL : HAPTIC_OK);
+        });
+    }
+
+    private void showThinkingRow() {
+        if (aiHolder == null) {
+            return;
+        }
+        aiHolder.setVisibility(View.VISIBLE);
+        aiHolder.removeAllViews();
+        TextView row = actionText("AI 正在想…", TEXT_DIM);
+        row.setTypeface(Typeface.DEFAULT);
+        row.setTextSize(13);
+        row.setPadding(dp(2), dp(8), dp(2), dp(8));
+        aiHolder.addView(row);
+    }
+
+    /** 回答卡：替换条目区，圆点留着；点圆点或「回列表」回原页。 */
+    private void showAnswer(String text, List<Memo> created, String error, int skipped) {
+        if (pageHolder == null || bottomHolder == null) {
+            return;
+        }
+        answerMode = true;
+        currentPage = -1;
+        if (created == null) {
+            lastCreated.clear();
+        }
+        title.setText("问 AI");
+        dotToday.setTextColor(TEXT_DIM);
+        dotLater.setTextColor(TEXT_DIM);
+        setPageHeight(dp(230));
+        pageHolder.removeAllViews();
+
+        ScrollView scroll = new ScrollView(context);
+        LinearLayout column = new LinearLayout(context);
+        column.setOrientation(LinearLayout.VERTICAL);
+        int pad = dp(2);
+        column.setPadding(pad, 0, pad, dp(4));
+
+        TextView back = actionText("‹ 回列表", TEXT_DIM);
+        back.setTypeface(Typeface.DEFAULT);
+        back.setTextSize(13);
+        back.setPadding(0, 0, 0, dp(8));
+        back.setOnClickListener(v -> {
+            haptic(v, HAPTIC_TAP);
+            exitAnswer();
+        });
+        column.addView(back);
+
+        TextView answer = new TextView(context);
+        answer.setText(text);
+        answer.setTextColor(TEXT_MAIN);
+        answer.setTextSize(15);
+        answer.setLineSpacing(dp(3), 1f);
+        answer.setTextIsSelectable(true);
+        column.addView(answer);
+
+        createdView = null;
+        undoView = null;
+        if (created != null && !created.isEmpty()) {
+            createdView = new TextView(context);
+            createdView.setTextColor(TEXT_DIM);
+            createdView.setTextSize(13);
+            createdView.setLineSpacing(dp(2), 1f);
+            StringBuilder sb = new StringBuilder("已记：");
+            long now = System.currentTimeMillis();
+            for (Memo memo : created) {
+                String label = memo.dueLabel(now);
+                sb.append("\n· ").append(memo.text);
+                if (label != null) {
+                    sb.append("  ").append(label);
+                }
+            }
+            createdView.setText(sb.toString());
+            createdView.setPadding(0, dp(10), 0, dp(2));
+            column.addView(createdView);
+
+            undoView = actionText("撤销刚才记的", ACCENT);
+            undoView.setTypeface(Typeface.DEFAULT);
+            undoView.setTextSize(13);
+            undoView.setOnClickListener(v -> undoCreated());
+            column.addView(undoView);
+        }
+
+        if ("no_key".equals(error)) {
+            TextView settings = actionText("去设置填 key", ACCENT);
+            settings.setTypeface(Typeface.DEFAULT);
+            settings.setTextSize(13);
+            settings.setOnClickListener(v -> openSettings());
+            column.addView(settings);
+        }
+
+        scroll.addView(column);
+        pageHolder.addView(scroll);
+        showAiRow();
+        if (bottomHolder.getVisibility() != View.VISIBLE) {
+            bottomHolder.setVisibility(View.VISIBLE);
+            showActionsRow();
+        }
+    }
+
+    private void clearAnswer() {
+        if (!answerMode) {
+            return;
+        }
+        answerMode = false;
+        lastCreated.clear();
+        createdView = null;
+        undoView = null;
+        if (pageHolder != null) {
+            pageHolder.removeAllViews();
+        }
+        currentPage = -1;
+        showAiRow();
+        showActionsRow();
+    }
+
+    private void exitAnswer() {
+        if (!answerMode) {
+            return;
+        }
+        clearAnswer();
+        showPage(0);
+    }
+
+    private void undoCreated() {
+        if (lastCreated.isEmpty()) {
+            return;
+        }
+        MemoStore store = new MemoStore(context);
+        List<Memo> all = new ArrayList<>(store.load());
+        for (Memo created : lastCreated) {
+            for (int i = all.size() - 1; i >= 0; i--) {
+                if (all.get(i).id == created.id) {
+                    all.remove(i);
+                    break;
+                }
+            }
+            ReminderScheduler.cancel(context, created);
+        }
+        store.save(all);
+        MemoStore.notifyChanged();
+        lastCreated.clear();
+        updateCount();
+        if (createdView != null) {
+            createdView.setText("已撤销");
+        }
+        if (undoView != null) {
+            undoView.setVisibility(View.GONE);
+        }
+        haptic(aiHolder, HAPTIC_OK);
+    }
+
+    private String errorText(String error) {
+        if ("no_key".equals(error)) {
+            return "还没填 DeepSeek key。\n去设置 → AI 助理里填上就能用。";
+        }
+        if ("network".equals(error)) {
+            return "网络没通，AI 没回话。\n再问一次试试。";
+        }
+        return "AI 回的话没读懂。\n换个说法再试。";
+    }
+
+    private void openSettings() {
+        removePanel();
+        Intent intent = new Intent(context, SettingsActivity.class);
+        intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+        context.startActivity(intent);
+    }
+
     // ---- 底部：全部 / 记一条 ⇄ 输入框 ----
 
     private void showActionsRow() {
-        flushPendingDelete();
+        if (bottomHolder == null) {
+            return;
+        }
+        if (pendingDelete != null && pendingDeleteMemo != null) {
+            showUndoBar(pendingDeleteMemo);
+            return;
+        }
+        bottomHolder.setVisibility(View.VISIBLE);
         bottomHolder.removeAllViews();
         LinearLayout actions = new LinearLayout(context);
         actions.setOrientation(LinearLayout.HORIZONTAL);
@@ -623,14 +1035,33 @@ public class FloatingBall {
 
     /** 直接在面板里写一条：面板得先拿到焦点，键盘才起得来。 */
     private void showAddRow() {
+        if (bottomHolder == null) {
+            return;
+        }
+        askSeq++;
+        flushPendingDelete();
+        if (answerMode) {
+            answerMode = false;
+            lastCreated.clear();
+            createdView = null;
+            undoView = null;
+            if (pageHolder != null) {
+                pageHolder.removeAllViews();
+            }
+            currentPage = -1;
+        }
+        bottomHolder.setVisibility(View.VISIBLE);
         bottomHolder.removeAllViews();
+        if (aiHolder != null) {
+            aiHolder.setVisibility(View.GONE);
+        }
         LinearLayout row = new LinearLayout(context);
         row.setOrientation(LinearLayout.HORIZONTAL);
         row.setGravity(Gravity.CENTER_VERTICAL);
 
         final EditText input = new EditText(context);
-        // 哪页记的归哪页：今天页算今天到期，以后页默认 3 天后。
-        input.setHint(currentPage == 1 ? "写一句，回车就存（3 天后到期）" : "写一句，回车就存（算今天的）");
+        // 哪页记的归哪页：今天页算今天到期，以后页默认 3 天后；写了日期以日期为准。
+        input.setHint(currentPage == 1 ? "写一句，回车就存（默认 3 天后）" : "写一句，回车就存（默认今天）");
         input.setTextSize(15);
         input.setSingleLine();
         input.setOnEditorActionListener((v, actionId, event) -> {
@@ -653,13 +1084,7 @@ public class FloatingBall {
         row.addView(save);
 
         bottomHolder.addView(row);
-        setPanelFocusable(true);
-        input.requestFocus();
-        InputMethodManager imm =
-                (InputMethodManager) context.getSystemService(Context.INPUT_METHOD_SERVICE);
-        if (imm != null) {
-            imm.showSoftInput(input, InputMethodManager.SHOW_IMPLICIT);
-        }
+        enterInputMode(input);
     }
 
     private void commitAdd(EditText input) {
@@ -668,27 +1093,49 @@ public class FloatingBall {
         if (!text.isEmpty()) {
             long now = System.currentTimeMillis();
             long dueAt = currentPage == 1 ? Memo.dayOffset(3) : Memo.dayOffset(0);
+            Memo memo = new Memo(now, text, false, now, 0L, 0L, dueAt);
+            LocalParser.apply(memo, text, now);
+            if (memo.dueAt <= 0) {
+                memo.dueAt = dueAt;
+            }
             MemoStore store = new MemoStore(context);
             List<Memo> all = new ArrayList<>(store.load());
-            all.add(0, new Memo(now, text, false, now, 0L, 0L, dueAt));
+            all.add(0, memo);
             store.save(all);
+            if (memo.timed()) {
+                ReminderScheduler.scheduleNext(context, memo);
+            }
             MemoStore.notifyChanged();
         }
-        InputMethodManager imm =
-                (InputMethodManager) context.getSystemService(Context.INPUT_METHOD_SERVICE);
-        if (imm != null) {
-            imm.hideSoftInputFromWindow(input.getWindowToken(), 0);
-        }
-        setPanelFocusable(false);
+        leaveInputMode();
         showActionsRow();
         refreshPage();
         updateCount();
+        haptic(bottomHolder, HAPTIC_OK);
     }
 
     /** 点条目原地改：写错了不用删掉重写一条。 */
     private void editMemo(Memo memo) {
+        if (bottomHolder == null) {
+            return;
+        }
+        askSeq++;
         flushPendingDelete();
+        if (answerMode) {
+            answerMode = false;
+            lastCreated.clear();
+            createdView = null;
+            undoView = null;
+            if (pageHolder != null) {
+                pageHolder.removeAllViews();
+            }
+            currentPage = -1;
+        }
+        bottomHolder.setVisibility(View.VISIBLE);
         bottomHolder.removeAllViews();
+        if (aiHolder != null) {
+            aiHolder.setVisibility(View.GONE);
+        }
         LinearLayout row = new LinearLayout(context);
         row.setOrientation(LinearLayout.HORIZONTAL);
         row.setGravity(Gravity.CENTER_VERTICAL);
@@ -718,13 +1165,7 @@ public class FloatingBall {
         row.addView(save);
 
         bottomHolder.addView(row);
-        setPanelFocusable(true);
-        input.requestFocus();
-        InputMethodManager imm =
-                (InputMethodManager) context.getSystemService(Context.INPUT_METHOD_SERVICE);
-        if (imm != null) {
-            imm.showSoftInput(input, InputMethodManager.SHOW_IMPLICIT);
-        }
+        enterInputMode(input);
     }
 
     private void commitEdit(Memo memo, EditText input) {
@@ -741,15 +1182,75 @@ public class FloatingBall {
             store.save(all);
             MemoStore.notifyChanged();
         }
-        InputMethodManager imm =
-                (InputMethodManager) context.getSystemService(Context.INPUT_METHOD_SERVICE);
-        if (imm != null) {
-            imm.hideSoftInputFromWindow(input.getWindowToken(), 0);
-        }
-        setPanelFocusable(false);
+        leaveInputMode();
         showActionsRow();
         refreshPage();
         updateCount();
+    }
+
+    private void enterInputMode(EditText input) {
+        inputMode = true;
+        setPanelTopMargin(dp(24));
+        setPageHeight(dp(96));
+        setPanelFocusable(true);
+        input.requestFocus();
+        showIme(input);
+    }
+
+    /** 悬浮窗刚拿到焦点时系统还没准备好接键盘，稍等一下再叫。 */
+    private void showIme(EditText input) {
+        input.postDelayed(() -> {
+            if (panel == null || !input.isAttachedToWindow()) {
+                return;
+            }
+            input.requestFocus();
+            InputMethodManager imm =
+                    (InputMethodManager) context.getSystemService(Context.INPUT_METHOD_SERVICE);
+            if (imm != null) {
+                imm.showSoftInput(input, InputMethodManager.SHOW_IMPLICIT);
+            }
+        }, 250);
+    }
+
+    private void leaveInputMode() {
+        if (!inputMode) {
+            return;
+        }
+        inputMode = false;
+        if (bottomHolder != null) {
+            bottomHolder.setVisibility(View.VISIBLE);
+        }
+        setPanelTopMargin(normalTopMargin);
+        setPanelFocusable(false);
+        if (panel != null) {
+            InputMethodManager imm =
+                    (InputMethodManager) context.getSystemService(Context.INPUT_METHOD_SERVICE);
+            View focus = panel.findFocus();
+            if (imm != null && focus != null) {
+                imm.hideSoftInputFromWindow(focus.getWindowToken(), 0);
+            }
+        }
+        showAiRow();
+    }
+
+    private void setPageHeight(int height) {
+        if (pageHolder == null) {
+            return;
+        }
+        ViewGroup.LayoutParams params = pageHolder.getLayoutParams();
+        params.height = height;
+        pageHolder.setLayoutParams(params);
+    }
+
+    private void setPanelTopMargin(int top) {
+        if (boxView == null) {
+            return;
+        }
+        FrameLayout.LayoutParams params = (FrameLayout.LayoutParams) boxView.getLayoutParams();
+        if (params != null) {
+            params.topMargin = top;
+            boxView.setLayoutParams(params);
+        }
     }
 
     /** 面板平时不吃焦点（免得挡后面的 App），要打字时临时放开。 */
@@ -762,6 +1263,10 @@ public class FloatingBall {
                 ? WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN
                 : WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE
                         | WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN;
+        params.softInputMode = focusable
+                ? WindowManager.LayoutParams.SOFT_INPUT_STATE_ALWAYS_VISIBLE
+                        | WindowManager.LayoutParams.SOFT_INPUT_ADJUST_NOTHING
+                : WindowManager.LayoutParams.SOFT_INPUT_STATE_ALWAYS_HIDDEN;
         try {
             wm.updateViewLayout(panel, params);
         } catch (Exception ignored) {
@@ -778,7 +1283,11 @@ public class FloatingBall {
         if (done) {
             for (Memo m : all) {
                 if (m.id == memo.id) {
-                    m.doneAt = System.currentTimeMillis();
+                    long now = System.currentTimeMillis();
+                    boolean kept = m.rollRepeatForward(Math.max(now, m.remindAt()));
+                    if (!kept) {
+                        m.doneAt = now;
+                    }
                     found = true;
                     break;
                 }
@@ -794,12 +1303,21 @@ public class FloatingBall {
         }
         if (found && done) {
             store.save(all);
+            if (memo.repeating()) {
+                ReminderScheduler.scheduleNext(context, memo);
+            } else {
+                ReminderScheduler.cancel(context, memo);
+            }
             MemoStore.notifyChanged();
+            haptic(ball, HAPTIC_OK);
             Toast.makeText(context, "办完了：" + memo.text, Toast.LENGTH_SHORT).show();
         } else if (found) {
             // 删除先不落盘：底部给 5 秒后悔时间，点「撤销」就当没删过
+            ReminderScheduler.cancel(context, memo);
             pendingDelete = all;
             pendingDeleteId = memo.id;
+            pendingDeleteMemo = memo;
+            haptic(ball, HAPTIC_TAP);
             showUndoBar(memo);
         }
         updateCount();
@@ -808,6 +1326,14 @@ public class FloatingBall {
 
     /** 删除后的后悔条，5 秒内点「撤销」即可，超时才真正写进存储。 */
     private void showUndoBar(Memo memo) {
+        pendingDeleteMemo = memo;
+        // 面板可能刚好被关掉；删除仍要按时落盘，不能因为没地方画就不收尾。
+        ui.removeCallbacks(commitUndo);
+        ui.postDelayed(commitUndo, 5000);
+        if (bottomHolder == null) {
+            return;
+        }
+        bottomHolder.setVisibility(View.VISIBLE);
         bottomHolder.removeAllViews();
         LinearLayout row = new LinearLayout(context);
         row.setOrientation(LinearLayout.HORIZONTAL);
@@ -843,13 +1369,19 @@ public class FloatingBall {
 
     private void undoDelete() {
         ui.removeCallbacks(commitUndo);
+        Memo memo = pendingDeleteMemo;
         pendingDelete = null; // 存储里本来就没删，丢掉内存里的删除结果就行
         pendingDeleteId = -1;
+        pendingDeleteMemo = null;
+        if (memo != null && memo.timed()) {
+            ReminderScheduler.scheduleNext(context, memo);
+        }
         if (bottomHolder != null) {
             showActionsRow();
         }
         refreshPage();
         updateCount();
+        haptic(ball, HAPTIC_OK);
         Toast.makeText(context, "已恢复", Toast.LENGTH_SHORT).show();
     }
 
@@ -861,6 +1393,7 @@ public class FloatingBall {
         MemoStore.notifyChanged();
         pendingDelete = null;
         pendingDeleteId = -1;
+        pendingDeleteMemo = null;
     }
 
     /** 要写别的数据前先把删除落盘，免得两次保存互相覆盖。 */
@@ -935,6 +1468,7 @@ public class FloatingBall {
                     // 方向卡严之后，确认距离可以短一些，甩一下就删
                     if (Math.abs(dx) > dp(72)) {
                         final boolean done = dx > 0;
+                        haptic(row, HAPTIC_TAP);
                         row.animate()
                                 .translationX(dx > 0 ? screenWidth * 0.5f : -screenWidth * 0.5f)
                                 .alpha(0f)
@@ -975,6 +1509,12 @@ public class FloatingBall {
         context.startActivity(intent);
     }
 
+    private void haptic(View view, int feedback) {
+        if (view != null) {
+            view.performHapticFeedback(feedback);
+        }
+    }
+
     // ---- 拖动 ----
 
     /** 点一下 = 开/关面板；拖 = 换位置，松手自动吸到最近的边。 */
@@ -985,6 +1525,7 @@ public class FloatingBall {
         private int startX;
         private int startY;
         private boolean moved;
+        private float distance;
 
         @Override
         public boolean onTouch(View v, MotionEvent event) {
@@ -997,11 +1538,14 @@ public class FloatingBall {
                     startX = params.x;
                     startY = params.y;
                     moved = false;
+                    distance = 0f;
                     return true;
                 case MotionEvent.ACTION_MOVE: {
                     float dx = event.getRawX() - startRawX;
                     float dy = event.getRawY() - startRawY;
-                    if (!moved && Math.abs(dx) < dp(8) && Math.abs(dy) < dp(8)) {
+                    distance = (float) Math.hypot(dx, dy);
+                    // 12dp 以内算手抖，先不动；超过才当拖动。
+                    if (!moved && distance < dp(12)) {
                         return true;
                     }
                     moved = true;
@@ -1013,8 +1557,10 @@ public class FloatingBall {
                     }
                     return true;
                 }
-                case MotionEvent.ACTION_UP:
-                    if (!moved) {
+                case MotionEvent.ACTION_UP: {
+                    long held = event.getEventTime() - event.getDownTime();
+                    if (!moved || (distance < dp(12) && held < 400)) {
+                        haptic(ball, HAPTIC_TAP);
                         togglePanel();
                         return true;
                     }
@@ -1025,6 +1571,7 @@ public class FloatingBall {
                             .putInt(PREF_Y, params.y)
                             .apply();
                     return true;
+                }
                 default:
                     return false;
             }
