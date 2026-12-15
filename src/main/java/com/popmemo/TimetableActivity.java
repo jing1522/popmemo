@@ -63,6 +63,12 @@ public class TimetableActivity extends Activity {
         super.onPause();
     }
 
+    @Override
+    protected void onStop() {
+        super.onStop();
+        FloatingBall.sync(this);
+    }
+
     private void build() {
         ScrollView sv = new ScrollView(this);
         sv.setBackgroundColor(BG);

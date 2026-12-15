@@ -96,6 +96,13 @@ public class SettingsActivity extends Activity {
     }
 
     @Override
+    protected void onStop() {
+        super.onStop();
+        // onPause 时进程还算前台，真正退到后台再补一次，球才会回来。
+        FloatingBall.sync(this);
+    }
+
+    @Override
     protected void onResume() {
         super.onResume();
         FloatingBall.setAppVisible(true);
