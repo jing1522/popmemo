@@ -19,6 +19,11 @@
 - 两个 App 各自版本：功能批次涨第二位，修 bug 涨第三位。
 - 发版动作：改对应 build.gradle 的 versionCode/versionName → 编译 → 在 CHANGELOG.md 记一笔 → 打 tag（`popmemo-vX.Y` / `coursebox-vX.Y`）。
 
+## 编码红线
+- 备份 / 导出文件带版本号字段（如 `formatVersion`），以后加字段老文件还能认。
+- 写类操作要幂等：备份还原、AI 代记写回这类操作，重复点 / 重复执行不能出两份。
+- 外部输入在入口先拦：AI 返回的 JSON、广播 Intent 参数、文件解析内容都当不可信，校验不过直接拒，不往业务层传。
+
 ## 边界
 - 不提交：`build/`、`.gradle/`、`local.properties`、`*.apk`、`.idea/`、`*.iml`、`.probe.txt`。
 - 禁止 `--force`，禁止改写已有历史，禁止动别人的提交。
