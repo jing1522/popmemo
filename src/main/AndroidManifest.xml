@@ -45,6 +45,10 @@
             android:name=".MemoryActivity"
             android:exported="false" />
 
+        <activity
+            android:name=".StashManageActivity"
+            android:exported="false" />
+
         <!-- 接收别的 App 分享过来的截图：AI 看图提待办。 -->
         <activity
             android:name=".ShareActivity"

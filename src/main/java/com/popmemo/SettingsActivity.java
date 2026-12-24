@@ -50,7 +50,6 @@ public class SettingsActivity extends Activity {
     private static final int REQ_EXPORT = 9;
     private static final int REQ_IMPORT = 10;
     private static final int REQ_NOTIF = 11;
-    private static final int REQ_EXPORT_STASH = 12;
     private static final String BG_FILE = "bg.jpg";
     private static final String AVATAR_FILE = "character.jpg";
     private static final String[] CHAR_STYLES = {"傲娇", "温柔", "严厉", "中二"};
@@ -62,8 +61,6 @@ public class SettingsActivity extends Activity {
     private SharedPreferences prefs;
     /** 角色对话框开着的时候指向里面的头像状态，好换完图马上刷新。 */
     private TextView avatarStateView;
-    /** 真在导暂存时用的格式：false = Markdown，true = JSON。 */
-    private boolean stashExportJson;
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
@@ -177,9 +174,9 @@ public class SettingsActivity extends Activity {
         LinearLayout data = section("数据");
         row(data, "导出备份…", "待办 + 课表 + 设置", this::exportBackup);
         row(data, "从备份恢复…", "会覆盖现在的数据", this::importBackup);
-        row(data, "导出暂存…", stashPrivate + stashIdea == 0
+        row(data, "暂存管理…", stashPrivate + stashIdea == 0
                 ? "还没有暂存" : "私密 " + stashPrivate + " · 灵感 " + stashIdea,
-                this::chooseStashExportFormat);
+                () -> startActivity(new Intent(this, StashManageActivity.class)));
         row(data, "清空已经办完的", null, () -> confirmClear(true));
         row(data, "清空全部记录", null, () -> confirmClear(false));
 
@@ -385,10 +382,6 @@ public class SettingsActivity extends Activity {
         }
         if (requestCode == REQ_IMPORT) {
             handleImport(uri);
-            return;
-        }
-        if (requestCode == REQ_EXPORT_STASH) {
-            handleStashExport(uri);
             return;
         }
         if (requestCode == REQ_PICK_BG) {
@@ -622,56 +615,6 @@ public class SettingsActivity extends Activity {
             }
             out.write(BackupHelper.export(this).getBytes(StandardCharsets.UTF_8));
             Toast.makeText(this, "备份好了", Toast.LENGTH_SHORT).show();
-        } catch (Exception e) {
-            Toast.makeText(this, "写入失败，换个位置试试", Toast.LENGTH_SHORT).show();
-        }
-    }
-
-    /** 导出暂存：先选格式，再让系统文件选择器挑存哪。 */
-    private void chooseStashExportFormat() {
-        if (new StashStore(this).load().isEmpty()) {
-            Toast.makeText(this, "还没有暂存", Toast.LENGTH_SHORT).show();
-            return;
-        }
-        String[] formats = {
-                "Markdown（.md，方便直接看）",
-                "JSON（.json，带板块和字段）"
-        };
-        new AlertDialog.Builder(this)
-                .setTitle("导出暂存")
-                .setItems(formats, (d, which) -> startStashExport(which == 1))
-                .setNegativeButton("算了", null)
-                .show();
-    }
-
-    private void startStashExport(boolean json) {
-        stashExportJson = json;
-        Intent intent = new Intent(Intent.ACTION_CREATE_DOCUMENT);
-        intent.addCategory(Intent.CATEGORY_OPENABLE);
-        intent.setType(json ? "application/json" : "text/markdown");
-        String stamp = new SimpleDateFormat("yyyyMMdd-HHmm", Locale.CHINA)
-                .format(new Date());
-        intent.putExtra(Intent.EXTRA_TITLE,
-                "popmemo-stash-" + stamp + (json ? ".json" : ".md"));
-        try {
-            startActivityForResult(intent, REQ_EXPORT_STASH);
-        } catch (Exception e) {
-            Toast.makeText(this, "打不开文件选择器", Toast.LENGTH_SHORT).show();
-        }
-    }
-
-    private void handleStashExport(Uri uri) {
-        try (OutputStream out = getContentResolver().openOutputStream(uri)) {
-            if (out == null) {
-                throw new Exception();
-            }
-            List<StashStore.Item> items = new StashStore(this).load();
-            long now = System.currentTimeMillis();
-            String content = stashExportJson
-                    ? StashExport.toJson(items, now)
-                    : StashExport.toMarkdown(items, now);
-            out.write(content.getBytes(StandardCharsets.UTF_8));
-            Toast.makeText(this, "暂存导出好了", Toast.LENGTH_SHORT).show();
         } catch (Exception e) {
             Toast.makeText(this, "写入失败，换个位置试试", Toast.LENGTH_SHORT).show();
         }
