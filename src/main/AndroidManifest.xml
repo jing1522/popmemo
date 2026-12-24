@@ -8,6 +8,8 @@
     <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />
     <uses-permission android:name="android.permission.SCHEDULE_EXACT_ALARM" />
     <uses-permission android:name="android.permission.REQUEST_IGNORE_BATTERY_OPTIMIZATIONS" />
+    <!-- AI 识别到「定闹钟」时，把闹钟写进系统时钟 App。 -->
+    <uses-permission android:name="com.android.alarm.permission.SET_ALARM" />
     <!-- 只在填了 DeepSeek key 时联网要 AI 台词，平时不走网。 -->
     <uses-permission android:name="android.permission.INTERNET" />
 
@@ -38,6 +40,21 @@
         <activity
             android:name=".TimetableActivity"
             android:exported="false" />
+
+        <activity
+            android:name=".MemoryActivity"
+            android:exported="false" />
+
+        <!-- 接收别的 App 分享过来的截图：AI 看图提待办。 -->
+        <activity
+            android:name=".ShareActivity"
+            android:exported="true">
+            <intent-filter>
+                <action android:name="android.intent.action.SEND" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <data android:mimeType="image/*" />
+            </intent-filter>
+        </activity>
 
         <service
             android:name=".UnlockService"

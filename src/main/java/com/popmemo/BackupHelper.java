@@ -13,7 +13,7 @@ import java.util.Map;
 final class BackupHelper {
 
     private static final String[] SKIP = {
-            "memos", "deepseek_key", "snooze_until", "unlock_count", "popup_every",
+            "memos", "stash", "deepseek_key", "snooze_until", "unlock_count", "popup_every",
             "popup_last_day", "digest_last_day", "review_last_week"
     };
 
@@ -31,6 +31,11 @@ final class BackupHelper {
             root.put("memos", new JSONArray(prefs.getString("memos", "[]")));
         } catch (Exception e) {
             root.put("memos", new JSONArray());
+        }
+        try {
+            root.put("stash", new JSONArray(prefs.getString("stash", "[]")));
+        } catch (Exception e) {
+            root.put("stash", new JSONArray());
         }
 
         JSONObject settings = new JSONObject();
@@ -59,16 +64,26 @@ final class BackupHelper {
         SharedPreferences prefs = context.getSharedPreferences("popmemo", Context.MODE_PRIVATE);
         SharedPreferences timetable = context.getSharedPreferences("timetable", Context.MODE_PRIVATE);
         String key = prefs.getString("deepseek_key", "");
+        String memory = prefs.getString("ai_memory", "");
+        String stash = prefs.getString("stash", "[]");
+        JSONArray backupStash = root.optJSONArray("stash");
+        if (backupStash != null) {
+            stash = backupStash.toString();
+        }
 
         SharedPreferences.Editor pe = prefs.edit();
         pe.clear();
         pe.putString("memos", memos.toString());
+        pe.putString("stash", stash);
         if (!key.isEmpty()) {
             pe.putString("deepseek_key", key);
         }
         JSONObject settings = root.optJSONObject("settings");
         if (settings != null) {
             apply(pe, settings);
+        }
+        if (!memory.isEmpty() && (settings == null || !settings.has("ai_memory"))) {
+            pe.putString("ai_memory", memory);
         }
         pe.commit();
 

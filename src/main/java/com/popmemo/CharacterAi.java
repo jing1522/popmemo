@@ -66,13 +66,14 @@ class CharacterAi {
             }
 
             JSONObject body = new JSONObject();
-            body.put("model", "deepseek-chat");
+            body.put("model", "deepseek-flash");
             JSONArray messages = new JSONArray();
             messages.put(new JSONObject().put("role", "system").put("content", system.toString()));
             messages.put(new JSONObject().put("role", "user").put("content", user.toString()));
             body.put("messages", messages);
             body.put("temperature", 1.3);
             body.put("max_tokens", 400);
+            body.put("thinking", new JSONObject().put("type", "disabled"));
             body.put("response_format", new JSONObject().put("type", "json_object"));
 
             conn = (HttpURLConnection) new URL("https://api.deepseek.com/chat/completions")

@@ -23,6 +23,8 @@ import android.os.Looper;
 import android.provider.Settings;
 import android.text.Spannable;
 import android.text.SpannableStringBuilder;
+import android.text.TextUtils;
+import android.text.InputType;
 import android.text.style.ForegroundColorSpan;
 import android.text.style.RelativeSizeSpan;
 import android.view.Gravity;
@@ -148,6 +150,10 @@ public class MainActivity extends Activity {
 
         grantOverlay.setOnClickListener(v -> openOverlaySettings());
         findViewById(R.id.add_btn).setOnClickListener(v -> addCurrentInput());
+        TextView pickImage = findViewById(R.id.pick_image);
+        pickImage.setBackground(Ui.pill(this, Ui.ACCENT_SOFT));
+        pickImage.setOnClickListener(v -> startActivity(new Intent(this, ShareActivity.class)
+                .setAction(ShareActivity.ACTION_PICK)));
         // 底部两个标签是平级页面，直接进去；待办这一页就是当前页
         findViewById(R.id.nav_time).setOnClickListener(v ->
                 startActivity(new Intent(this, TimetableActivity.class)));
@@ -269,8 +275,10 @@ public class MainActivity extends Activity {
                             return;
                         default:
                             memo.dueAt = 0;
+                            memo.early = false;
                             break;
                     }
+                    memo.applyDeadlineDefaults(System.currentTimeMillis());
                     timeChanged(memo);
                 })
                 .show();
@@ -286,6 +294,7 @@ public class MainActivity extends Activity {
             picked.set(year, month, dayOfMonth, 0, 0, 0);
             picked.set(Calendar.MILLISECOND, 0);
             memo.dueAt = picked.getTimeInMillis();
+            memo.applyDeadlineDefaults(System.currentTimeMillis());
             timeChanged(memo);
         }, c.get(Calendar.YEAR), c.get(Calendar.MONTH), c.get(Calendar.DAY_OF_MONTH)).show();
     }
@@ -296,15 +305,17 @@ public class MainActivity extends Activity {
             memo.dueAt = Memo.dayOffset(0);
         }
         Calendar c = Calendar.getInstance();
-        int hour = memo.timed() ? memo.dueTime / 60 : 9;
+        int hour = memo.timed() ? memo.dueTime / 60 : 8;
         int minute = memo.timed() ? memo.dueTime % 60 : 0;
         TimePickerDialog dialog = new TimePickerDialog(this, (view, h, m) -> {
             memo.dueTime = h * 60 + m;
+            memo.early = false;
             timeChanged(memo);
         }, hour, minute, true);
         dialog.setButton(android.content.DialogInterface.BUTTON_NEUTRAL, "不设时间",
                 (d, w) -> {
                     memo.dueTime = -1;
+                    memo.early = false;
                     timeChanged(memo);
                 });
         dialog.show();
@@ -316,8 +327,11 @@ public class MainActivity extends Activity {
                 .setTitle("多久来一次？")
                 .setItems(options, (dialog, which) -> {
                     memo.repeat = which;
-                    if (memo.repeat > 0 && memo.dueAt <= 0) {
-                        memo.dueAt = Memo.dayOffset(0);
+                    if (memo.repeat > 0) {
+                        memo.early = false;
+                        if (memo.dueAt <= 0) {
+                            memo.dueAt = Memo.dayOffset(0);
+                        }
                     }
                     timeChanged(memo);
                 })
@@ -342,16 +356,36 @@ public class MainActivity extends Activity {
         refresh();
     }
 
-    /** 点一下：改字。写备忘录最常发生的错就是「写错一个字」，得能改。 */
+    /** 点一下：改字和详情。写备忘录最常发生的错就是「写错一个字」，得能改。 */
     private void editMemo(Memo memo) {
+        LinearLayout box = new LinearLayout(this);
+        box.setOrientation(LinearLayout.VERTICAL);
+        box.setPadding(dp(20), dp(8), dp(20), 0);
+
         EditText editor = new EditText(this);
         editor.setText(memo.text);
         editor.setSelection(editor.getText().length());
-        editor.setPadding(dp(16), dp(12), dp(16), dp(12));
+        editor.setHint("要做什么");
+        editor.setPadding(dp(4), dp(8), dp(4), dp(8));
+        box.addView(editor);
+
+        EditText noteEditor = new EditText(this);
+        noteEditor.setText(memo.note);
+        noteEditor.setHint("详情（可选）：考试范围、地点、想法…");
+        noteEditor.setTextSize(14);
+        noteEditor.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_FLAG_MULTI_LINE);
+        noteEditor.setGravity(Gravity.TOP | Gravity.START);
+        noteEditor.setMinLines(3);
+        noteEditor.setMaxLines(6);
+        noteEditor.setPadding(dp(4), dp(8), dp(4), dp(8));
+        LinearLayout.LayoutParams nlp = new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT);
+        nlp.topMargin = dp(6);
+        box.addView(noteEditor, nlp);
 
         new AlertDialog.Builder(this)
                 .setTitle("改一下")
-                .setView(editor)
+                .setView(box)
                 .setNegativeButton("算了", null)
                 .setPositiveButton("保存", (d, w) -> {
                     String text = editor.getText().toString().trim();
@@ -359,22 +393,53 @@ public class MainActivity extends Activity {
                         return;
                     }
                     memo.text = text;
+                    memo.note = Memo.sanitizeNote(noteEditor.getText().toString());
                     store.save(all);
                     refresh();
                 })
                 .show();
     }
 
-    /** 长按：截止日、提醒时间、重复、分类、删除都放这里。 */
+    /** 只改详情，不碰标题。 */
+    private void editNote(Memo memo) {
+        EditText editor = new EditText(this);
+        editor.setText(memo.note);
+        editor.setSelection(editor.getText().length());
+        editor.setHint("考试范围、地点、想法…（可换行）");
+        editor.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_FLAG_MULTI_LINE);
+        editor.setGravity(Gravity.TOP | Gravity.START);
+        editor.setMinLines(4);
+        editor.setMaxLines(8);
+        editor.setPadding(dp(16), dp(12), dp(16), dp(12));
+
+        new AlertDialog.Builder(this)
+                .setTitle(memo.hasNote() ? "改详情" : "写详情")
+                .setView(editor)
+                .setNeutralButton("清空", (d, w) -> {
+                    memo.note = "";
+                    store.save(all);
+                    refresh();
+                })
+                .setNegativeButton("算了", null)
+                .setPositiveButton("保存", (d, w) -> {
+                    memo.note = Memo.sanitizeNote(editor.getText().toString());
+                    store.save(all);
+                    refresh();
+                })
+                .show();
+    }
+
+    /** 长按：截止日、提醒时间、重复、详情、分类、删除都放这里。 */
     private void showActions(Memo memo) {
         String[] items;
         if (memo.isDone()) {
-            items = new String[]{"放回待办", "设个分类", "删掉"};
+            items = new String[]{"放回待办", memo.hasNote() ? "改详情" : "写详情", "设个分类", "删掉"};
         } else {
             items = new String[]{
                     "设个截止日",
                     "设个提醒时间",
                     "重复",
+                    memo.hasNote() ? "改详情" : "写详情",
                     "设个分类",
                     memo.muted ? "让它也弹出来" : "不弹了，只在列表里",
                     "删掉"};
@@ -387,6 +452,9 @@ public class MainActivity extends Activity {
                         if (which == 0) {
                             memo.doneAt = 0;
                         } else if (which == 1) {
+                            editNote(memo);
+                            return;
+                        } else if (which == 2) {
                             pickTag(memo);
                             return;
                         } else {
@@ -407,10 +475,14 @@ public class MainActivity extends Activity {
                             return;
                         }
                         if (which == 3) {
-                            pickTag(memo);
+                            editNote(memo);
                             return;
                         }
                         if (which == 4) {
+                            pickTag(memo);
+                            return;
+                        }
+                        if (which == 5) {
                             memo.muted = !memo.muted;
                         } else {
                             deleteMemo(memo);
@@ -685,6 +757,7 @@ public class MainActivity extends Activity {
         View dot;
         TextView tag;
         TextView text;
+        TextView note;
         TextView due;
     }
 
@@ -743,6 +816,14 @@ public class MainActivity extends Activity {
                 r.text.setLineSpacing(dp(2), 1f);
                 col.addView(r.text);
 
+                r.note = new TextView(MainActivity.this);
+                r.note.setTextSize(12);
+                r.note.setTextColor(Ui.DIM);
+                r.note.setSingleLine(true);
+                r.note.setEllipsize(TextUtils.TruncateAt.END);
+                r.note.setVisibility(View.GONE);
+                col.addView(r.note);
+
                 card.addView(col, new LinearLayout.LayoutParams(0,
                         LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
 
@@ -770,6 +851,13 @@ public class MainActivity extends Activity {
             r.text.setPaintFlags(memo.isDone()
                     ? (r.text.getPaintFlags() | Paint.STRIKE_THRU_TEXT_FLAG)
                     : (r.text.getPaintFlags() & ~Paint.STRIKE_THRU_TEXT_FLAG));
+            if (memo.hasNote()) {
+                r.note.setVisibility(View.VISIBLE);
+                r.note.setText(memo.noteFlat());
+                r.note.setTextColor(memo.isDone() ? Ui.FAINT : Ui.DIM);
+            } else {
+                r.note.setVisibility(View.GONE);
+            }
 
             boolean urgent = due != null && memo.daysLeft(now) <= 0;
             if (due == null || memo.isDone()) {

@@ -205,6 +205,10 @@ final class LocalParser {
             memo.dueTime = hour * 60 + minute;
         }
         memo.repeat = repeat;
+        // 只认出了日子没认时间：按截止任务默认，当天 08:00 到期并提前一晚提醒。
+        if (hasDate && !hasTime) {
+            memo.applyDeadlineDefaults(now);
+        }
         // 重复任务如果今天这个点已经过了，直接把日子落到下一次，别一建出来就是红卡。
         if (repeat > 0 && memo.timed() && memo.remindAt() <= now) {
             long next = memo.nextOccurrenceAfter(now);

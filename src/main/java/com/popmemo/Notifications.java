@@ -84,19 +84,29 @@ final class Notifications {
                 12 + ReminderScheduler.requestCode(memo.id), snooze,
                 PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE);
 
-        String due = memo.dueLabel(System.currentTimeMillis());
+        long now = System.currentTimeMillis();
+        boolean early = memo.earlyActive() && now < memo.remindAt();
+        String due = memo.dueLabel(now);
+        String contentText = due == null ? "到点了" : due;
+        if (early) {
+            contentText = "提前提醒 · " + contentText;
+        }
+        String bigText = memo.text;
+        if (memo.hasNote()) {
+            bigText = bigText + "\n" + memo.notePreview(160);
+        }
         Notification.Builder b = new Notification.Builder(context, CH_REMINDER)
                 .setSmallIcon(android.R.drawable.ic_lock_idle_alarm)
                 .setContentTitle(memo.text)
-                .setContentText(due == null ? "到点了" : due)
-                .setStyle(new Notification.BigTextStyle().bigText(memo.text))
+                .setContentText(contentText)
+                .setStyle(new Notification.BigTextStyle().bigText(bigText))
                 .setContentIntent(openPi)
                 .setAutoCancel(true)
                 .setCategory(Notification.CATEGORY_REMINDER)
                 .setVisibility(Notification.VISIBILITY_PRIVATE)
                 .setShowWhen(true);
         if (memo.timed()) {
-            b.setWhen(memo.remindAt());
+            b.setWhen(early ? memo.earlyRemindAt() : memo.remindAt());
         }
         b.addAction(new Notification.Action.Builder(
                 android.R.drawable.ic_menu_view, "办完", donePi).build());

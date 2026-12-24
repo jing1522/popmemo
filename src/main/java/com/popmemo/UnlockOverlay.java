@@ -424,6 +424,15 @@ public class UnlockOverlay {
             sb.append("  ");
         }
         sb.append(spoken);
+        if (memo.hasNote()) {
+            sb.append("\n");
+            int start = sb.length();
+            sb.append(memo.notePreview(36));
+            sb.setSpan(new RelativeSizeSpan(0.85f), start, sb.length(),
+                    Spannable.SPAN_EXCLUSIVE_EXCLUSIVE);
+            sb.setSpan(new ForegroundColorSpan(TEXT_DIM), start, sb.length(),
+                    Spannable.SPAN_EXCLUSIVE_EXCLUSIVE);
+        }
         if (due != null) {
             sb.append("\n");
             int start = sb.length();
@@ -442,7 +451,7 @@ public class UnlockOverlay {
         card.setText(cardText(memo, speak(memo.text)));
         card.setTextColor(TEXT_MAIN);
         card.setTextSize(18);
-        card.setMaxLines(4);
+        card.setMaxLines(5);
         card.setEllipsize(TextUtils.TruncateAt.END);
         int pad = dp(16);
         card.setPadding(pad, pad, pad, pad);

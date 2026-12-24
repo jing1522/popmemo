@@ -35,18 +35,30 @@ final class AiAssistant {
         void done(Result result);
     }
 
+    interface TitleCallback {
+        void done(String title);
+    }
+
     static class Item {
         String text;
         String date;
         String time;
         String repeat;
         String tag;
+        String note;
+    }
+
+    static class Alarm {
+        int hour;
+        int minute;
+        String label = "";
     }
 
     static class Result {
         String answer = "";
         String error;
         final List<Item> items = new ArrayList<>();
+        final List<Alarm> alarms = new ArrayList<>();
     }
 
     static class Created {
@@ -65,6 +77,93 @@ final class AiAssistant {
 
     static void digest(Context context, String question, Callback callback) {
         request(context, question, false, callback);
+    }
+
+    /** 只给「灵感」暂存用：用 AI 起一个短标题，失败或无 key 返回 null。 */
+    static void summarizeTitle(Context context, String text, TitleCallback callback) {
+        final Context app = context.getApplicationContext();
+        final Handler main = new Handler(Looper.getMainLooper());
+        SharedPreferences prefs = app.getSharedPreferences("popmemo", Context.MODE_PRIVATE);
+        final String key = prefs.getString("deepseek_key", "").trim();
+        final String body = text == null ? "" : text.trim();
+        if (key.isEmpty() || body.isEmpty()) {
+            main.post(() -> callback.done(null));
+            return;
+        }
+        new Thread(() -> {
+            String title = trySummarizeTitle(key, body);
+            main.post(() -> callback.done(title));
+        }).start();
+    }
+
+    private static String trySummarizeTitle(String key, String text) {
+        HttpURLConnection conn = null;
+        try {
+            String snippet = text;
+            if (snippet.length() > 1200) {
+                snippet = snippet.substring(0, 1200);
+            }
+            JSONArray messages = new JSONArray();
+            messages.put(new JSONObject().put("role", "system").put("content",
+                    "你是 PopMemo 的标题助手。给下面这段随手记起一个简短的中文标题，"
+                            + "不超过 12 个字，不加引号、序号或解释，只输出标题本身。"));
+            messages.put(new JSONObject().put("role", "user").put("content", snippet));
+            JSONObject body = new JSONObject();
+            body.put("model", "deepseek-flash");
+            body.put("messages", messages);
+            body.put("temperature", 0.3);
+            body.put("max_tokens", 30);
+            body.put("thinking", new JSONObject().put("type", "disabled"));
+
+            conn = (HttpURLConnection) new URL("https://api.deepseek.com/chat/completions")
+                    .openConnection();
+            conn.setRequestMethod("POST");
+            conn.setRequestProperty("Content-Type", "application/json");
+            conn.setRequestProperty("Authorization", "Bearer " + key);
+            conn.setConnectTimeout(6000);
+            conn.setReadTimeout(15000);
+            conn.setDoOutput(true);
+            try (OutputStream out = conn.getOutputStream()) {
+                out.write(body.toString().getBytes(StandardCharsets.UTF_8));
+            }
+
+            int code = conn.getResponseCode();
+            InputStream stream = code == 200 ? conn.getInputStream() : conn.getErrorStream();
+            StringBuilder raw = new StringBuilder();
+            if (stream != null) {
+                try (BufferedReader reader = new BufferedReader(
+                        new InputStreamReader(stream, StandardCharsets.UTF_8))) {
+                    String line;
+                    while ((line = reader.readLine()) != null) {
+                        raw.append(line);
+                    }
+                }
+            }
+            if (code != 200) {
+                return null;
+            }
+            String title = new JSONObject(raw.toString())
+                    .getJSONArray("choices")
+                    .getJSONObject(0)
+                    .getJSONObject("message")
+                    .getString("content")
+                    .trim();
+            title = title.replaceAll("^[\"'“”‘’《》【】\\s]+|[\"'“”‘’《》【】\\s]+$", "");
+            title = title.replaceAll("\\s+", " ").trim();
+            if (title.isEmpty()) {
+                return null;
+            }
+            if (title.length() > 16) {
+                title = title.substring(0, 16);
+            }
+            return title;
+        } catch (Exception e) {
+            return null;
+        } finally {
+            if (conn != null) {
+                conn.disconnect();
+            }
+        }
     }
 
     private static void request(Context context, String question, boolean allowCreate, Callback callback) {
@@ -88,17 +187,18 @@ final class AiAssistant {
         Result result = new Result();
         HttpURLConnection conn = null;
         try {
-            String system = buildSystem(allowCreate);
+            String system = buildSystem(context, allowCreate);
             String user = buildContext(context) + "\n用户说：" + question;
 
             JSONObject body = new JSONObject();
-            body.put("model", "deepseek-chat");
+            body.put("model", "deepseek-flash");
             JSONArray messages = new JSONArray();
             messages.put(new JSONObject().put("role", "system").put("content", system));
             messages.put(new JSONObject().put("role", "user").put("content", user));
             body.put("messages", messages);
             body.put("temperature", 0.2);
             body.put("max_tokens", 700);
+            body.put("thinking", new JSONObject().put("type", "disabled"));
             body.put("response_format", new JSONObject().put("type", "json_object"));
 
             conn = (HttpURLConnection) new URL("https://api.deepseek.com/chat/completions")
@@ -167,11 +267,35 @@ final class AiAssistant {
                         item.time = validTime(o.optString("time", ""));
                         item.repeat = validRepeat(o.optString("repeat", "none"));
                         item.tag = validTag(o.optString("tag", ""));
+                        item.note = validNote(o.optString("note", ""));
                         result.items.add(item);
                     }
                 }
+                JSONArray alarms = root.optJSONArray("alarms");
+                if (alarms != null) {
+                    for (int i = 0; i < alarms.length() && result.alarms.size() < 3; i++) {
+                        JSONObject o = alarms.optJSONObject(i);
+                        if (o == null) {
+                            continue;
+                        }
+                        int hour = o.optInt("hour", -1);
+                        int minute = o.optInt("minute", -1);
+                        if (hour < 0 || hour > 23 || minute < 0 || minute > 59) {
+                            continue;
+                        }
+                        String label = o.optString("label", "").trim();
+                        if (label.length() > 20) {
+                            label = label.substring(0, 20);
+                        }
+                        Alarm alarm = new Alarm();
+                        alarm.hour = hour;
+                        alarm.minute = minute;
+                        alarm.label = label;
+                        result.alarms.add(alarm);
+                    }
+                }
             }
-            if (result.answer.isEmpty() && result.items.isEmpty()) {
+            if (result.answer.isEmpty() && result.items.isEmpty() && result.alarms.isEmpty()) {
                 result.error = "parse";
             }
         } catch (Exception e) {
@@ -184,7 +308,7 @@ final class AiAssistant {
         return result;
     }
 
-    private static String buildSystem(boolean allowCreate) {
+    private static String buildSystem(Context context, boolean allowCreate) {
         StringBuilder sb = new StringBuilder();
         sb.append("你是 PopMemo（一个安卓待办+课表小工具）的助理。")
                 .append("只根据下面给你的数据回答，不知道就说不知道，不要编。")
@@ -193,15 +317,22 @@ final class AiAssistant {
         if (allowCreate) {
             sb.append("用户提到将来要做的事，就替他建提醒，一件一条，最多 5 条。")
                     .append("date 用 YYYY-MM-DD；没提日期就 null（null 表示今天）。")
-                    .append("time 用 HH:mm 24 小时制；没提时间就 null。")
+                    .append("time 用 HH:mm 24 小时制；没提时间就 null（只定了日子的截止任务会默认当天 08:00 提醒，并在前一天 23:00 提前提醒一次）。")
                     .append("repeat 取 none/daily/weekly/monthly；tag 取 学习/生活/娱乐/工作 或空串。")
+                    .append("用户说了事项的细节（考试范围、地点、要带的东西、提交要求、自己的想法等），把细节原样写进 note（纯文本，不超过 200 字，可换行；没有就空串），text 只写做什么。")
+                    .append("用户明确要定闹钟、叫你起床或叫醒时，在 alarms 里给出闹钟：hour 0-23 的整数、minute 0-59 的整数、label 简短（比如起床、吃药），最多 3 个；")
+                    .append("这件事不要写进 items。")
                     .append("时间已经过去或说不清，就不要建，在 answer 里反问。");
         } else {
             sb.append("不要创建任何事项，只输出总结。");
         }
-        sb.append("严格输出 JSON：{\"answer\":\"...\",\"items\":[{\"text\":\"...\",\"date\":\"...\",\"time\":\"...\",\"repeat\":\"none\",\"tag\":\"...\"}]}。");
+        String memory = AiMemory.promptSection(context);
+        if (!memory.isEmpty()) {
+            sb.append("\n\n").append(memory);
+        }
+        sb.append("严格输出 JSON（json_object）：{\"answer\":\"...\",\"items\":[{\"text\":\"...\",\"date\":\"...\",\"time\":\"...\",\"repeat\":\"none\",\"tag\":\"...\",\"note\":\"...\"}],\"alarms\":[{\"hour\":7,\"minute\":0,\"label\":\"起床\"}]}。");
         if (!allowCreate) {
-            sb.append("items 必须是空数组。");
+            sb.append("items 和 alarms 必须是空数组。");
         }
         return sb.toString();
     }
@@ -271,6 +402,9 @@ final class AiAssistant {
                 if (!memo.tag.isEmpty()) {
                     sb.append(" | ").append(memo.tag);
                 }
+                if (memo.hasNote()) {
+                    sb.append(" | 详情：").append(memo.notePreview(160));
+                }
                 sb.append("\n");
             }
         }
@@ -286,6 +420,29 @@ final class AiAssistant {
         }
         if (!anyDone) {
             sb.append("（没有）\n");
+        }
+
+        // 只有「灵感」暂存可以给 AI 看；「私密」暂存绝不放进上下文。
+        List<StashStore.Item> ideas = new ArrayList<>();
+        for (StashStore.Item item : new StashStore(context).load()) {
+            if (StashStore.KIND_IDEA.equals(item.kind)) {
+                ideas.add(item);
+            }
+        }
+        if (!ideas.isEmpty()) {
+            sb.append("灵感暂存（用户随手记下的灵感，可参考）：\n");
+            for (int i = 0; i < ideas.size() && i < 10; i++) {
+                StashStore.Item item = ideas.get(i);
+                sb.append("- ");
+                if (!item.title.isEmpty()) {
+                    sb.append(item.title).append("：");
+                }
+                String text = item.text.replace("\n", " ");
+                if (text.length() > 160) {
+                    text = text.substring(0, 160) + "…";
+                }
+                sb.append(text).append("\n");
+            }
         }
         return sb.toString();
     }
@@ -351,6 +508,10 @@ final class AiAssistant {
             maxId++;
             Memo memo = new Memo(maxId, item.text, false, now, 0L, 0L, dueAt,
                     validTag(item.tag), dueTime, repeat, 0L);
+            memo.note = Memo.sanitizeNote(item.note, 300);
+            if (date != null && time == null) {
+                memo.applyDeadlineDefaults(now);
+            }
             if (repeat > 0 && dueTime >= 0 && memo.remindAt() <= now) {
                 long next = memo.nextOccurrenceAfter(now);
                 if (next > 0) {
@@ -388,7 +549,7 @@ final class AiAssistant {
         return 0;
     }
 
-    private static String validDate(String raw) {
+    static String validDate(String raw) {
         if (raw == null || raw.trim().isEmpty() || "null".equalsIgnoreCase(raw.trim())) {
             return null;
         }
@@ -401,7 +562,7 @@ final class AiAssistant {
         }
     }
 
-    private static String validTime(String raw) {
+    static String validTime(String raw) {
         if (raw == null || raw.trim().isEmpty() || "null".equalsIgnoreCase(raw.trim())) {
             return null;
         }
@@ -420,7 +581,7 @@ final class AiAssistant {
         }
     }
 
-    private static String validRepeat(String raw) {
+    static String validRepeat(String raw) {
         int value = repeatOf(raw);
         if (value == 1) {
             return "daily";
@@ -434,7 +595,7 @@ final class AiAssistant {
         return "none";
     }
 
-    private static String validTag(String raw) {
+    static String validTag(String raw) {
         if (raw == null) {
             return "";
         }
@@ -445,5 +606,9 @@ final class AiAssistant {
             }
         }
         return "";
+    }
+
+    static String validNote(String raw) {
+        return Memo.sanitizeNote(raw, 300);
     }
 }

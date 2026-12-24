@@ -9,6 +9,13 @@ import java.util.Locale;
 /** 一条备忘录。字段刻意保持少，方便存成 JSON。 */
 public class Memo {
 
+    /** 只定了日子的截止任务：默认当天 08:00 到期。 */
+    public static final int DEADLINE_TIME = 8 * 60;
+    /** 详情/备注最多留这么多字。 */
+    public static final int NOTE_MAX = 2000;
+    /** 提前提醒放在前一天 23:00，距当天零点 1 小时。 */
+    private static final long EARLY_BEFORE_MS = 60 * 60 * 1000L;
+
     public final long id;
     public String text;
     /** 顺手记的琐事：标了就只在列表里躺着，不弹。默认 false = 会弹。 */
@@ -28,6 +35,10 @@ public class Memo {
     public int repeat;
     /** 上一次到点提醒真正发出去的时间，用来防重复和补漏。 */
     public long notifiedAt;
+    /** 可选详情（考试范围、地点、想法等纯文本）；空串表示没有。 */
+    public String note = "";
+    /** 截止任务（只定了日子）的默认：到期前一天 23:00 先提前提醒一次。 */
+    public boolean early;
 
     public Memo(long id, String text, boolean muted, long createdAt, long lastSeenAt, long doneAt, long dueAt) {
         this(id, text, muted, createdAt, lastSeenAt, doneAt, dueAt, "");
@@ -63,6 +74,79 @@ public class Memo {
 
     public boolean repeating() {
         return repeat > 0;
+    }
+
+    public boolean hasNote() {
+        return note != null && !note.trim().isEmpty();
+    }
+
+    /** 去掉首尾空白、统一换行并限长，界面和 AI 写入前都走这里。 */
+    public static String sanitizeNote(String raw) {
+        return sanitizeNote(raw, NOTE_MAX);
+    }
+
+    public static String sanitizeNote(String raw, int max) {
+        if (raw == null) {
+            return "";
+        }
+        String value = raw.replace("\r\n", "\n").replace('\r', '\n').trim();
+        if (value.length() > max) {
+            value = value.substring(0, max).trim();
+        }
+        return value;
+    }
+
+    /** 详情压成一行（换行当空格），给列表预览/通知/AI 上下文用。 */
+    public String noteFlat() {
+        if (note == null) {
+            return "";
+        }
+        StringBuilder sb = new StringBuilder();
+        boolean lastSpace = false;
+        for (int i = 0; i < note.length(); i++) {
+            char ch = note.charAt(i);
+            boolean space = Character.isWhitespace(ch);
+            if (space) {
+                if (!lastSpace && sb.length() > 0) {
+                    sb.append(' ');
+                    lastSpace = true;
+                }
+            } else {
+                sb.append(ch);
+                lastSpace = false;
+            }
+        }
+        return sb.toString().trim();
+    }
+
+    public String notePreview(int max) {
+        String flat = noteFlat();
+        if (flat.length() <= max) {
+            return flat;
+        }
+        return flat.substring(0, max) + "…";
+    }
+
+    /** 只设了日子的截止任务：默认当天 08:00 到期，前一天 23:00 先提前提醒。 */
+    public void applyDeadlineDefaults(long now) {
+        if (dueAt <= 0 || dueTime >= 0 || repeat > 0) {
+            return;
+        }
+        if (dueAt + DEADLINE_TIME * 60000L <= now) {
+            return;
+        }
+        dueTime = DEADLINE_TIME;
+        early = true;
+    }
+
+    /** 提前提醒只对不重复的定时任务生效。 */
+    public boolean earlyActive() {
+        return early && repeat == 0 && timed();
+    }
+
+    /** 提前提醒的时刻（到期前一天 23:00）；没有就是 0。 */
+    public long earlyRemindAt() {
+        return earlyActive() ? dueAt - EARLY_BEFORE_MS : 0L;
     }
 
     /** 这一次的提醒时刻（毫秒）。没设具体时间返回 0。 */
@@ -196,6 +280,18 @@ public class Memo {
         return last;
     }
 
+    /** 不晚于 time 的最近一次提醒时刻（含提前提醒），用来触发和补发漏掉的提醒。 */
+    public long latestReminderAtOrBefore(long time) {
+        long latest = latestOccurrenceAtOrBefore(time);
+        if (earlyActive()) {
+            long earlyAt = earlyRemindAt();
+            if (earlyAt <= time && earlyAt > latest) {
+                latest = earlyAt;
+            }
+        }
+        return latest;
+    }
+
     /** 重复的事办完后滚到下一次；没有下一次返回 false。after 传这次该完成的时刻。 */
     public boolean rollRepeatForward(long after) {
         if (repeat <= 0) {
@@ -245,13 +341,15 @@ public class Memo {
             o.put("dueTime", dueTime);
             o.put("repeat", repeat);
             o.put("notifiedAt", notifiedAt);
+            o.put("early", early);
+            o.put("note", note == null ? "" : note);
         } catch (JSONException ignored) {
         }
         return o;
     }
 
     public static Memo fromJson(JSONObject o) {
-        return new Memo(
+        Memo memo = new Memo(
                 o.optLong("id"),
                 o.optString("text"),
                 o.optBoolean("muted"),
@@ -263,5 +361,8 @@ public class Memo {
                 o.optInt("dueTime", -1),
                 o.optInt("repeat", 0),
                 o.optLong("notifiedAt", 0L));
+        memo.early = o.optBoolean("early", false);
+        memo.note = o.optString("note", "");
+        return memo;
     }
 }

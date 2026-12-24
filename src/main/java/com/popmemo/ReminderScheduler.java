@@ -10,6 +10,7 @@ import java.util.List;
 
 /**
  * 到点提醒的排程。每条带具体时间的待办最多挂一个闹钟；
+ * 截止任务默认当天 08:00 响、前一天 23:00 先提前提一次；
  * 重复的事每次响完再排下一次，不一次性排满。
  */
 final class ReminderScheduler {
@@ -46,6 +47,10 @@ final class ReminderScheduler {
         if (at <= 0) {
             cancel(context, memo);
             return;
+        }
+        long earlyAt = memo.earlyRemindAt();
+        if (earlyAt > now + 500L && earlyAt < at) {
+            at = earlyAt;
         }
         AlarmManager am = (AlarmManager) context.getSystemService(Context.ALARM_SERVICE);
         if (am == null) {
@@ -89,8 +94,8 @@ final class ReminderScheduler {
             if (memo.isDone() || !memo.timed()) {
                 continue;
             }
-            long occurrence = memo.nextOccurrenceAfter(window);
-            if (occurrence > 0 && occurrence <= now && memo.notifiedAt < occurrence) {
+            long moment = memo.latestReminderAtOrBefore(now);
+            if (moment > window && memo.notifiedAt < moment) {
                 memo.notifiedAt = now;
                 changed = true;
                 Notifications.showReminder(context, memo);
@@ -112,8 +117,8 @@ final class ReminderScheduler {
             return;
         }
         long now = System.currentTimeMillis();
-        long occurrence = memo.latestOccurrenceAtOrBefore(now);
-        if (occurrence <= 0 || memo.notifiedAt >= occurrence) {
+        long moment = memo.latestReminderAtOrBefore(now);
+        if (moment <= 0 || memo.notifiedAt >= moment) {
             scheduleNext(context, memo);
             return;
         }

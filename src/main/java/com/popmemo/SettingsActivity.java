@@ -50,6 +50,7 @@ public class SettingsActivity extends Activity {
     private static final int REQ_EXPORT = 9;
     private static final int REQ_IMPORT = 10;
     private static final int REQ_NOTIF = 11;
+    private static final int REQ_EXPORT_STASH = 12;
     private static final String BG_FILE = "bg.jpg";
     private static final String AVATAR_FILE = "character.jpg";
     private static final String[] CHAR_STYLES = {"傲娇", "温柔", "严厉", "中二"};
@@ -61,6 +62,8 @@ public class SettingsActivity extends Activity {
     private SharedPreferences prefs;
     /** 角色对话框开着的时候指向里面的头像状态，好换完图马上刷新。 */
     private TextView avatarStateView;
+    /** 真在导暂存时用的格式：false = Markdown，true = JSON。 */
+    private boolean stashExportJson;
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
@@ -136,6 +139,7 @@ public class SettingsActivity extends Activity {
         boolean digestOn = prefs.getBoolean("digest_enabled", true);
         boolean reviewOn = prefs.getBoolean("review_enabled", true);
         boolean keyFilled = !prefs.getString("deepseek_key", "").trim().isEmpty();
+        int memoryChars = AiMemory.totalChars(this);
         boolean canNotify = Notifications.canPost(this);
         AlarmManager am = (AlarmManager) getSystemService(ALARM_SERVICE);
         boolean exact = Build.VERSION.SDK_INT < 31
@@ -143,6 +147,8 @@ public class SettingsActivity extends Activity {
 
         LinearLayout ai = section("AI 助理");
         row(ai, "DeepSeek Key…", keyFilled ? "已填" : "没填，AI 用不了", this::showAiDialog);
+        row(ai, "AI 记忆库…", memoryChars == 0 ? "没写" : "已写 " + memoryChars + " 字",
+                () -> startActivity(new Intent(this, MemoryActivity.class)));
         row(ai, "浮窗里的 AI 条", aiOn ? "开" : "关", this::toggleAi);
         row(ai, "每日摘要", digestOn ? "开 · 每天" : "关", this::toggleDigest);
         row(ai, "周日回顾", reviewOn ? "开 · 周日" : "关", this::toggleReview);
@@ -159,9 +165,21 @@ public class SettingsActivity extends Activity {
         LinearLayout system = section("系统");
         row(system, "后台保活…", "解锁监听 / 电池优化 / 自启动", this::showKeepAlive);
 
+        int stashPrivate = 0;
+        int stashIdea = 0;
+        for (StashStore.Item item : new StashStore(this).load()) {
+            if (StashStore.KIND_IDEA.equals(item.kind)) {
+                stashIdea++;
+            } else {
+                stashPrivate++;
+            }
+        }
         LinearLayout data = section("数据");
         row(data, "导出备份…", "待办 + 课表 + 设置", this::exportBackup);
         row(data, "从备份恢复…", "会覆盖现在的数据", this::importBackup);
+        row(data, "导出暂存…", stashPrivate + stashIdea == 0
+                ? "还没有暂存" : "私密 " + stashPrivate + " · 灵感 " + stashIdea,
+                this::chooseStashExportFormat);
         row(data, "清空已经办完的", null, () -> confirmClear(true));
         row(data, "清空全部记录", null, () -> confirmClear(false));
 
@@ -306,8 +324,9 @@ public class SettingsActivity extends Activity {
         box.setPadding(dp(20), dp(4), dp(20), 0);
 
         TextView note = new TextView(this);
-        note.setText("只存在这台手机上。你问 AI 或开摘要时，当前待办和课表时间会发给 DeepSeek；"
-                + "图片、角色台词不会发。");
+        note.setText("只存在这台手机上。你主动问 AI、开摘要、把截图分享过来，或在灵感里记一条时，"
+                + "当前待办、课表时间、AI 记忆库、灵感暂存（以及你分享的那张图）会发给 DeepSeek；"
+                + "私密暂存和角色头像不会发。");
         note.setTextSize(13f);
         note.setTextColor(TEXT_DIM);
         note.setLineSpacing(dp(2), 1f);
@@ -366,6 +385,10 @@ public class SettingsActivity extends Activity {
         }
         if (requestCode == REQ_IMPORT) {
             handleImport(uri);
+            return;
+        }
+        if (requestCode == REQ_EXPORT_STASH) {
+            handleStashExport(uri);
             return;
         }
         if (requestCode == REQ_PICK_BG) {
@@ -604,6 +627,56 @@ public class SettingsActivity extends Activity {
         }
     }
 
+    /** 导出暂存：先选格式，再让系统文件选择器挑存哪。 */
+    private void chooseStashExportFormat() {
+        if (new StashStore(this).load().isEmpty()) {
+            Toast.makeText(this, "还没有暂存", Toast.LENGTH_SHORT).show();
+            return;
+        }
+        String[] formats = {
+                "Markdown（.md，方便直接看）",
+                "JSON（.json，带板块和字段）"
+        };
+        new AlertDialog.Builder(this)
+                .setTitle("导出暂存")
+                .setItems(formats, (d, which) -> startStashExport(which == 1))
+                .setNegativeButton("算了", null)
+                .show();
+    }
+
+    private void startStashExport(boolean json) {
+        stashExportJson = json;
+        Intent intent = new Intent(Intent.ACTION_CREATE_DOCUMENT);
+        intent.addCategory(Intent.CATEGORY_OPENABLE);
+        intent.setType(json ? "application/json" : "text/markdown");
+        String stamp = new SimpleDateFormat("yyyyMMdd-HHmm", Locale.CHINA)
+                .format(new Date());
+        intent.putExtra(Intent.EXTRA_TITLE,
+                "popmemo-stash-" + stamp + (json ? ".json" : ".md"));
+        try {
+            startActivityForResult(intent, REQ_EXPORT_STASH);
+        } catch (Exception e) {
+            Toast.makeText(this, "打不开文件选择器", Toast.LENGTH_SHORT).show();
+        }
+    }
+
+    private void handleStashExport(Uri uri) {
+        try (OutputStream out = getContentResolver().openOutputStream(uri)) {
+            if (out == null) {
+                throw new Exception();
+            }
+            List<StashStore.Item> items = new StashStore(this).load();
+            long now = System.currentTimeMillis();
+            String content = stashExportJson
+                    ? StashExport.toJson(items, now)
+                    : StashExport.toMarkdown(items, now);
+            out.write(content.getBytes(StandardCharsets.UTF_8));
+            Toast.makeText(this, "暂存导出好了", Toast.LENGTH_SHORT).show();
+        } catch (Exception e) {
+            Toast.makeText(this, "写入失败，换个位置试试", Toast.LENGTH_SHORT).show();
+        }
+    }
+
     private void handleImport(Uri uri) {
         final String json;
         try {
@@ -664,8 +737,9 @@ public class SettingsActivity extends Activity {
                 .setTitle("PopMemo " + version())
                 .setMessage("解锁就摆出没办完的事，一划处理掉；写一句就记下，"
                         + "认得出「明天」「周三下午三点」这种话。\n\n"
-                        + "数据默认只在这台手机上。只有你主动问 AI 或开摘要时，"
-                        + "当前待办和课表时间才会发给 DeepSeek；图片、角色台词不会发。")
+                        + "数据默认只在这台手机上。只有你主动问 AI、开摘要、把截图分享过来，"
+                        + "或在灵感里记一条时，当前待办、课表时间、AI 记忆库、灵感暂存"
+                        + "（以及你分享的那张图）才会发给 DeepSeek；私密暂存不会发。")
                 .setPositiveButton("知道了", null)
                 .show();
     }
