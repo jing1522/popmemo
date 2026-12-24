@@ -119,6 +119,11 @@ public class FloatingBall {
     private int askSeq;
     private int normalTopMargin;
     private List<Memo> lastCreated = new ArrayList<>();
+    /** 上一次 AI 操作前的完整快照，用来一键撤销。 */
+    private List<Memo> lastBeforeMemos;
+    private List<StashStore.Item> lastBeforeStash;
+    private int lastOpsChanged;
+    private String lastOpsNote = "";
     private TextView createdView;
     private TextView undoView;
 
@@ -469,6 +474,10 @@ public class FloatingBall {
         inputMode = false;
         expandedId = -1;
         lastCreated.clear();
+        lastBeforeMemos = null;
+        lastBeforeStash = null;
+        lastOpsChanged = 0;
+        lastOpsNote = "";
         createdView = null;
         undoView = null;
         if (panel != null) {
@@ -769,10 +778,32 @@ public class FloatingBall {
                 0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
         sub.addView(ideaTab, new LinearLayout.LayoutParams(
                 0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
+        LinearLayout subWrap = new LinearLayout(context);
+        subWrap.setOrientation(LinearLayout.HORIZONTAL);
+        subWrap.setGravity(Gravity.CENTER_VERTICAL);
         LinearLayout.LayoutParams subLp = new LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT);
+                0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f);
         subLp.bottomMargin = dp(4);
-        page.addView(sub, subLp);
+        subWrap.addView(sub, subLp);
+        TextView manage = new TextView(context);
+        manage.setText("管理");
+        manage.setTextSize(13);
+        manage.setTextColor(ACCENT);
+        manage.setTypeface(Typeface.create("sans-serif-medium", Typeface.NORMAL));
+        manage.setPadding(dp(10), dp(8), dp(2), dp(8));
+        manage.setOnClickListener(v -> {
+            haptic(v, HAPTIC_TAP);
+            removePanel();
+            Intent intent = new Intent(context, StashManageActivity.class);
+            intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+            context.startActivity(intent);
+        });
+        subWrap.addView(manage, new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT));
+        LinearLayout.LayoutParams wrapLp = new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT);
+        wrapLp.bottomMargin = dp(4);
+        page.addView(subWrap, wrapLp);
 
         List<StashStore.Item> items = stash();
         if (items.isEmpty()) {
@@ -1130,11 +1161,16 @@ public class FloatingBall {
                     alarmFailed++;
                 }
             }
+            List<Memo> beforeMemos = new MemoStore(context).load();
+            List<StashStore.Item> beforeStash = new StashStore(context).load();
             AiAssistant.Created created = AiAssistant.createMemos(context, result.items);
+            AiAssistant.OpsApplied applied = AiAssistant.applyOps(context, result.ops);
             String text = result.answer;
             if (text.isEmpty()) {
                 if (alarmOk.length() > 0) {
                     text = "闹钟设好了。";
+                } else if (applied.changed > 0) {
+                    text = "改好了。";
                 } else {
                     text = created.memos.isEmpty() ? "没听明白，换个说法再试。" : "记好了。";
                 }
@@ -1148,8 +1184,18 @@ public class FloatingBall {
             if (created.skipped > 0) {
                 text += "\n有 " + created.skipped + " 条时间没说清，没记。";
             }
+            if (applied.changed > 0) {
+                lastOpsNote = "已改 " + applied.changed + " 条数据。";
+                text += "\n" + lastOpsNote;
+            }
+            if (applied.skipped > 0) {
+                text += "\n有 " + applied.skipped + " 个操作没做（对不上 id 或格式不对）。";
+            }
             lastCreated = created.memos;
-            boolean problem = created.skipped > 0 || alarmFailed > 0;
+            lastBeforeMemos = beforeMemos;
+            lastBeforeStash = beforeStash;
+            lastOpsChanged = applied.changed;
+            boolean problem = created.skipped > 0 || alarmFailed > 0 || applied.skipped > 0;
             showAnswer(text, created.memos, null, created.skipped);
             updateCount();
             haptic(aiHolder, problem ? HAPTIC_FAIL : HAPTIC_OK);
@@ -1196,6 +1242,10 @@ public class FloatingBall {
         currentPage = -1;
         if (created == null) {
             lastCreated.clear();
+            lastBeforeMemos = null;
+            lastBeforeStash = null;
+            lastOpsChanged = 0;
+            lastOpsNote = "";
         }
         title.setText("问 AI");
         styleMode(modeToday, false);
@@ -1210,6 +1260,9 @@ public class FloatingBall {
         int pad = dp(2);
         column.setPadding(pad, 0, pad, dp(4));
 
+        LinearLayout answerHead = new LinearLayout(context);
+        answerHead.setOrientation(LinearLayout.HORIZONTAL);
+        answerHead.setGravity(Gravity.CENTER_VERTICAL);
         TextView back = actionText("‹ 回列表", TEXT_DIM);
         back.setTypeface(Typeface.DEFAULT);
         back.setTextSize(13);
@@ -1218,7 +1271,19 @@ public class FloatingBall {
             haptic(v, HAPTIC_TAP);
             exitAnswer();
         });
-        column.addView(back);
+        answerHead.addView(back, new LinearLayout.LayoutParams(
+                0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
+        TextView fresh = actionText("新对话", ACCENT);
+        fresh.setTypeface(Typeface.DEFAULT);
+        fresh.setTextSize(13);
+        fresh.setPadding(dp(8), 0, dp(2), dp(8));
+        fresh.setOnClickListener(v -> {
+            haptic(v, HAPTIC_TAP);
+            new AiChatStore(context).clear();
+            Toast.makeText(context, "开始新对话了", Toast.LENGTH_SHORT).show();
+        });
+        answerHead.addView(fresh);
+        column.addView(answerHead);
 
         TextView answer = new TextView(context);
         answer.setText(text);
@@ -1230,25 +1295,36 @@ public class FloatingBall {
 
         createdView = null;
         undoView = null;
-        if (created != null && !created.isEmpty()) {
+        boolean hasCreated = created != null && !created.isEmpty();
+        boolean hasOps = lastOpsChanged > 0;
+        if (hasCreated || hasOps) {
             createdView = new TextView(context);
             createdView.setTextColor(TEXT_DIM);
             createdView.setTextSize(13);
             createdView.setLineSpacing(dp(2), 1f);
-            StringBuilder sb = new StringBuilder("已记：");
-            long now = System.currentTimeMillis();
-            for (Memo memo : created) {
-                String label = memo.dueLabel(now);
-                sb.append("\n· ").append(memo.text);
-                if (label != null) {
-                    sb.append("  ").append(label);
+            StringBuilder sb = new StringBuilder();
+            if (hasCreated) {
+                sb.append("已记：");
+                long now = System.currentTimeMillis();
+                for (Memo memo : created) {
+                    String label = memo.dueLabel(now);
+                    sb.append("\n· ").append(memo.text);
+                    if (label != null) {
+                        sb.append("  ").append(label);
+                    }
                 }
+            }
+            if (hasOps) {
+                if (sb.length() > 0) {
+                    sb.append("\n");
+                }
+                sb.append(lastOpsNote);
             }
             createdView.setText(sb.toString());
             createdView.setPadding(0, dp(10), 0, dp(2));
             column.addView(createdView);
 
-            undoView = actionText("撤销刚才记的", ACCENT);
+            undoView = actionText("撤销刚才的操作", ACCENT);
             undoView.setTypeface(Typeface.DEFAULT);
             undoView.setTextSize(13);
             undoView.setOnClickListener(v -> undoCreated());
@@ -1278,6 +1354,10 @@ public class FloatingBall {
         }
         answerMode = false;
         lastCreated.clear();
+        lastBeforeMemos = null;
+        lastBeforeStash = null;
+        lastOpsChanged = 0;
+        lastOpsNote = "";
         createdView = null;
         undoView = null;
         if (pageHolder != null) {
@@ -1297,10 +1377,36 @@ public class FloatingBall {
     }
 
     private void undoCreated() {
-        if (lastCreated.isEmpty()) {
+        if (lastBeforeMemos == null && lastCreated.isEmpty()) {
             return;
         }
         MemoStore store = new MemoStore(context);
+        if (lastBeforeMemos != null) {
+            // 有完整快照（AI 改/删/办完过数据）：整库回到操作前，最稳妥。
+            for (Memo memo : store.load()) {
+                ReminderScheduler.cancel(context, memo);
+            }
+            store.save(new ArrayList<>(lastBeforeMemos));
+            if (lastBeforeStash != null) {
+                new StashStore(context).save(new ArrayList<>(lastBeforeStash));
+            }
+            ReminderScheduler.scheduleAll(context);
+            lastBeforeMemos = null;
+            lastBeforeStash = null;
+            lastOpsChanged = 0;
+            lastOpsNote = "";
+            MemoStore.notifyChanged();
+            lastCreated.clear();
+            updateCount();
+            if (createdView != null) {
+                createdView.setText("已撤销");
+            }
+            if (undoView != null) {
+                undoView.setVisibility(View.GONE);
+            }
+            haptic(aiHolder, HAPTIC_OK);
+            return;
+        }
         List<Memo> all = new ArrayList<>(store.load());
         for (Memo created : lastCreated) {
             for (int i = all.size() - 1; i >= 0; i--) {
@@ -1423,6 +1529,10 @@ public class FloatingBall {
         if (answerMode) {
             answerMode = false;
             lastCreated.clear();
+            lastBeforeMemos = null;
+            lastBeforeStash = null;
+            lastOpsChanged = 0;
+            lastOpsNote = "";
             createdView = null;
             undoView = null;
             if (pageHolder != null) {

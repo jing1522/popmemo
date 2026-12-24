@@ -24,6 +24,8 @@ import java.util.Calendar;
 import java.util.Date;
 import java.util.List;
 import java.util.Locale;
+import java.util.Set;
+import java.util.HashSet;
 
 /**
  * 浮窗里那个「问 AI」：答课表/安排，或把一句话拆成带日期的提醒。
@@ -54,11 +56,35 @@ final class AiAssistant {
         String label = "";
     }
 
+    /** AI 对 App 数据的操作；私密暂存永远不进上下文，也只能删/改灵感。 */
+    static class Op {
+        String kind;
+        long id;
+        String text = "";
+        String note = "";
+        String date = "";
+        String time = "";
+        String repeat = "";
+        String tag = "";
+        String title = "";
+        boolean hasNote;
+        boolean hasDate;
+        boolean hasTime;
+        boolean hasRepeat;
+        boolean hasTag;
+    }
+
+    static class OpsApplied {
+        int changed;
+        int skipped;
+    }
+
     static class Result {
         String answer = "";
         String error;
         final List<Item> items = new ArrayList<>();
         final List<Alarm> alarms = new ArrayList<>();
+        final List<Op> ops = new ArrayList<>();
     }
 
     static class Created {
@@ -188,7 +214,8 @@ final class AiAssistant {
         HttpURLConnection conn = null;
         try {
             String system = buildSystem(context, allowCreate);
-            String user = buildContext(context) + "\n用户说：" + question;
+            String history = allowCreate ? new AiChatStore(context).promptSection() : "";
+            String user = history + buildContext(context) + "\n用户说：" + question;
 
             JSONObject body = new JSONObject();
             body.put("model", "deepseek-flash");
@@ -197,7 +224,7 @@ final class AiAssistant {
             messages.put(new JSONObject().put("role", "user").put("content", user));
             body.put("messages", messages);
             body.put("temperature", 0.2);
-            body.put("max_tokens", 700);
+            body.put("max_tokens", 900);
             body.put("thinking", new JSONObject().put("type", "disabled"));
             body.put("response_format", new JSONObject().put("type", "json_object"));
 
@@ -294,9 +321,26 @@ final class AiAssistant {
                         result.alarms.add(alarm);
                     }
                 }
+                JSONArray ops = root.optJSONArray("ops");
+                if (ops != null) {
+                    for (int i = 0; i < ops.length() && result.ops.size() < 8; i++) {
+                        JSONObject o = ops.optJSONObject(i);
+                        if (o == null) {
+                            continue;
+                        }
+                        Op op = parseOp(o);
+                        if (op != null) {
+                            result.ops.add(op);
+                        }
+                    }
+                }
             }
-            if (result.answer.isEmpty() && result.items.isEmpty() && result.alarms.isEmpty()) {
+            if (result.answer.isEmpty() && result.items.isEmpty() && result.alarms.isEmpty()
+                    && result.ops.isEmpty()) {
                 result.error = "parse";
+            } else if (allowCreate && !result.answer.isEmpty()) {
+                // 记住这一轮问答，下次打开浮窗接着聊；点「新对话」可清空。
+                new AiChatStore(context).add(question, result.answer);
             }
         } catch (Exception e) {
             result.error = "network";
@@ -323,6 +367,13 @@ final class AiAssistant {
                     .append("用户明确要定闹钟、叫你起床或叫醒时，在 alarms 里给出闹钟：hour 0-23 的整数、minute 0-59 的整数、label 简短（比如起床、吃药），最多 3 个；")
                     .append("这件事不要写进 items。")
                     .append("时间已经过去或说不清，就不要建，在 answer 里反问。");
+            sb.append("你能直接读写 App 数据，只在用户明确要求时动：ops 放操作（最多 8 个）。")
+                    .append("看上下文里的 [id]：")
+                    .append("edit 只给要改的字段 {\"op\":\"edit\",\"id\":123,\"text\":\"...\",\"note\":\"...\",\"date\":\"YYYY-MM-DD\",\"time\":\"HH:mm\",\"repeat\":\"none\",\"tag\":\"学习\"}，")
+                    .append("date/time/tag/note 传空串表示清空，repeat 取 none/daily/weekly/monthly；")
+                    .append("办完 {\"op\":\"done\",\"id\":123}；删除 {\"op\":\"delete\",\"id\":123}；")
+                    .append("新增灵感暂存 {\"op\":\"stash_add\",\"text\":\"...\"}；删除灵感暂存 {\"op\":\"stash_delete\",\"id\":456}。")
+                    .append("只是问问题、没让你改，就不要给任何 ops；不要碰不存在的 id；删除或清空前先想清楚是不是用户真要的。");
         } else {
             sb.append("不要创建任何事项，只输出总结。");
         }
@@ -330,9 +381,9 @@ final class AiAssistant {
         if (!memory.isEmpty()) {
             sb.append("\n\n").append(memory);
         }
-        sb.append("严格输出 JSON（json_object）：{\"answer\":\"...\",\"items\":[{\"text\":\"...\",\"date\":\"...\",\"time\":\"...\",\"repeat\":\"none\",\"tag\":\"...\",\"note\":\"...\"}],\"alarms\":[{\"hour\":7,\"minute\":0,\"label\":\"起床\"}]}。");
+        sb.append("严格输出 JSON（json_object）：{\"answer\":\"...\",\"items\":[{\"text\":\"...\",\"date\":\"...\",\"time\":\"...\",\"repeat\":\"none\",\"tag\":\"...\",\"note\":\"...\"}],\"alarms\":[{\"hour\":7,\"minute\":0,\"label\":\"起床\"}],\"ops\":[...]}。");
         if (!allowCreate) {
-            sb.append("items 和 alarms 必须是空数组。");
+            sb.append("items、alarms 和 ops 必须是空数组。");
         }
         return sb.toString();
     }
@@ -386,7 +437,7 @@ final class AiAssistant {
         } else {
             for (int i = 0; i < pending.size() && i < 40; i++) {
                 Memo memo = pending.get(i);
-                sb.append("- ").append(memo.text).append(" | ");
+                sb.append("- [").append(memo.id).append("] ").append(memo.text).append(" | ");
                 if (memo.dueAt > 0) {
                     sb.append(new SimpleDateFormat("MM-dd", Locale.CHINA)
                             .format(new Date(memo.dueAt)));
@@ -431,9 +482,9 @@ final class AiAssistant {
         }
         if (!ideas.isEmpty()) {
             sb.append("灵感暂存（用户随手记下的灵感，可参考）：\n");
-            for (int i = 0; i < ideas.size() && i < 10; i++) {
+            for (int i = 0; i < ideas.size() && i < 20; i++) {
                 StashStore.Item item = ideas.get(i);
-                sb.append("- ");
+                sb.append("- [").append(item.id).append("] ");
                 if (!item.title.isEmpty()) {
                     sb.append(item.title).append("：");
                 }
@@ -610,5 +661,225 @@ final class AiAssistant {
 
     static String validNote(String raw) {
         return Memo.sanitizeNote(raw, 300);
+    }
+
+    /** 解析一条 AI 操作；校验不过返回 null，宁可不动数据。 */
+    private static Op parseOp(JSONObject o) {
+        String kind = o.optString("op", "").trim();
+        Op op = new Op();
+        op.kind = kind;
+        if ("stash_add".equals(kind)) {
+            op.text = o.optString("text", "").trim();
+            if (op.text.isEmpty()) {
+                return null;
+            }
+            if (op.text.length() > 2000) {
+                op.text = op.text.substring(0, 2000);
+            }
+            String title = o.optString("title", "").trim();
+            if ("null".equalsIgnoreCase(title)) {
+                title = "";
+            }
+            if (title.length() > 16) {
+                title = title.substring(0, 16);
+            }
+            op.title = title;
+            return op;
+        }
+        op.id = o.optLong("id", 0L);
+        if (op.id <= 0) {
+            return null;
+        }
+        if ("edit".equals(kind)) {
+            boolean any = false;
+            if (o.has("text") && !o.isNull("text")) {
+                op.text = o.optString("text", "").trim();
+                any = true;
+            }
+            if (o.has("note")) {
+                String v = o.optString("note", "");
+                op.note = "null".equals(v) ? "" : v;
+                op.hasNote = true;
+                any = true;
+            }
+            if (o.has("date")) {
+                String v = o.optString("date", "").trim();
+                op.date = "null".equalsIgnoreCase(v) ? "" : v;
+                op.hasDate = true;
+                any = true;
+            }
+            if (o.has("time")) {
+                String v = o.optString("time", "").trim();
+                op.time = "null".equalsIgnoreCase(v) ? "" : v;
+                op.hasTime = true;
+                any = true;
+            }
+            if (o.has("repeat")) {
+                String v = o.optString("repeat", "").trim();
+                op.repeat = "null".equalsIgnoreCase(v) ? "" : v;
+                op.hasRepeat = true;
+                any = true;
+            }
+            if (o.has("tag")) {
+                String v = o.optString("tag", "").trim();
+                op.tag = "null".equalsIgnoreCase(v) ? "" : v;
+                op.hasTag = true;
+                any = true;
+            }
+            return any ? op : null;
+        }
+        if ("done".equals(kind) || "delete".equals(kind) || "stash_delete".equals(kind)) {
+            return op;
+        }
+        return null;
+    }
+
+    private static Memo findPending(List<Memo> memos, long id) {
+        for (Memo m : memos) {
+            if (m.id == id && !m.isDone()) {
+                return m;
+            }
+        }
+        return null;
+    }
+
+    /** 执行 AI 给的 ops；私密暂存不在其中，stash_delete 也只认灵感。 */
+    static OpsApplied applyOps(Context context, List<Op> ops) {
+        OpsApplied out = new OpsApplied();
+        if (ops == null || ops.isEmpty()) {
+            return out;
+        }
+        MemoStore memoStore = new MemoStore(context);
+        List<Memo> memos = new ArrayList<>(memoStore.load());
+        StashStore stashStore = new StashStore(context);
+        List<StashStore.Item> stash = new ArrayList<>(stashStore.load());
+        long now = System.currentTimeMillis();
+        ZoneId zone = ZoneId.systemDefault();
+        boolean memosChanged = false;
+        boolean stashChanged = false;
+
+        long maxStashId = now;
+        for (StashStore.Item item : stash) {
+            maxStashId = Math.max(maxStashId, item.id);
+        }
+
+        for (Op op : ops) {
+            if ("edit".equals(op.kind)) {
+                Memo m = findPending(memos, op.id);
+                if (m == null) {
+                    out.skipped++;
+                    continue;
+                }
+                String newDate = null;
+                if (op.hasDate && !op.date.isEmpty()) {
+                    newDate = validDate(op.date);
+                    if (newDate == null) {
+                        out.skipped++;
+                        continue;
+                    }
+                }
+                String newTime = null;
+                if (op.hasTime && !op.time.isEmpty()) {
+                    newTime = validTime(op.time);
+                    if (newTime == null) {
+                        out.skipped++;
+                        continue;
+                    }
+                }
+                ReminderScheduler.cancel(context, m);
+                if (!op.text.isEmpty()) {
+                    m.text = op.text.length() > 120 ? op.text.substring(0, 120) : op.text;
+                }
+                if (op.hasNote) {
+                    m.note = Memo.sanitizeNote(op.note, 300);
+                }
+                if (op.hasDate) {
+                    if (newDate == null) {
+                        m.dueAt = 0;
+                        m.dueTime = -1;
+                        m.early = false;
+                        m.repeat = 0;
+                    } else {
+                        m.dueAt = LocalDate.parse(newDate).atStartOfDay(zone)
+                                .toInstant().toEpochMilli();
+                    }
+                }
+                if (op.hasTime) {
+                    if (newTime == null) {
+                        m.dueTime = -1;
+                        m.early = false;
+                    } else {
+                        LocalTime t = LocalTime.parse(newTime);
+                        m.dueTime = t.getHour() * 60 + t.getMinute();
+                        if (m.dueAt <= 0) {
+                            m.dueAt = Memo.startOfDay(now);
+                        }
+                    }
+                }
+                if (op.hasRepeat) {
+                    m.repeat = repeatOf(op.repeat);
+                }
+                if (op.hasTag) {
+                    m.tag = validTag(op.tag);
+                }
+                if (m.dueAt > 0 && m.dueTime < 0) {
+                    m.applyDeadlineDefaults(now);
+                }
+                ReminderScheduler.scheduleNext(context, m);
+                out.changed++;
+                memosChanged = true;
+            } else if ("done".equals(op.kind)) {
+                Memo m = findPending(memos, op.id);
+                if (m == null) {
+                    out.skipped++;
+                    continue;
+                }
+                m.doneAt = now;
+                ReminderScheduler.cancel(context, m);
+                out.changed++;
+                memosChanged = true;
+            } else if ("delete".equals(op.kind)) {
+                Memo m = findPending(memos, op.id);
+                if (m == null) {
+                    out.skipped++;
+                    continue;
+                }
+                memos.remove(m);
+                ReminderScheduler.cancel(context, m);
+                out.changed++;
+                memosChanged = true;
+            } else if ("stash_add".equals(op.kind)) {
+                maxStashId++;
+                stash.add(0, new StashStore.Item(maxStashId, op.text, now,
+                        StashStore.KIND_IDEA, op.title));
+                out.changed++;
+                stashChanged = true;
+            } else if ("stash_delete".equals(op.kind)) {
+                StashStore.Item found = null;
+                for (StashStore.Item item : stash) {
+                    if (item.id == op.id) {
+                        found = item;
+                        break;
+                    }
+                }
+                if (found == null || !StashStore.KIND_IDEA.equals(found.kind)) {
+                    out.skipped++;
+                    continue;
+                }
+                stash.remove(found);
+                out.changed++;
+                stashChanged = true;
+            } else {
+                out.skipped++;
+            }
+        }
+        if (memosChanged) {
+            memoStore.save(memos);
+            MemoStore.notifyChanged();
+        }
+        if (stashChanged) {
+            stashStore.save(stash);
+        }
+        return out;
     }
 }
