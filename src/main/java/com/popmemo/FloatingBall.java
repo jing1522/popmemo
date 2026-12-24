@@ -1341,6 +1341,20 @@ public class FloatingBall {
         context.startActivity(intent);
     }
 
+    /** 浮窗里直接选图识别：复用「截图记一条」页的选图/识别/勾选确认流程。 */
+    private void openImagePick() {
+        flushPendingDelete();
+        removePanel();
+        Intent intent = new Intent(context, ShareActivity.class);
+        intent.setAction(ShareActivity.ACTION_PICK);
+        intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+        try {
+            context.startActivity(intent);
+        } catch (Exception e) {
+            Ui.warn(context, "打不开选图页，去主界面点「选图」试试");
+        }
+    }
+
     // ---- 底部：全部 / 记一条 ⇄ 输入框 ----
 
     private void showActionsRow() {
@@ -1384,6 +1398,11 @@ public class FloatingBall {
             paste.setOnClickListener(v -> pasteStash());
             actions.addView(paste);
         }
+
+        TextView pick = actionText("选图", ACCENT);
+        pick.setPadding(0, dp(8), dp(14), dp(2));
+        pick.setOnClickListener(v -> openImagePick());
+        actions.addView(pick);
 
         TextView add = actionText("＋ 记一条", ACCENT);
         add.setGravity(Gravity.END);
