@@ -1447,17 +1447,17 @@ public class FloatingBall {
         context.startActivity(intent);
     }
 
-    /** 浮窗里直接选图识别：复用「截图记一条」页的选图/识别/勾选确认流程。 */
-    private void openImagePick() {
+    /** 浮窗里直接拍照识别：复用「截图记一条」页的相机/识别/勾选确认流程。 */
+    private void openCamera() {
         flushPendingDelete();
         removePanel();
         Intent intent = new Intent(context, ShareActivity.class);
-        intent.setAction(ShareActivity.ACTION_PICK);
+        intent.setAction(ShareActivity.ACTION_CAMERA);
         intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
         try {
             context.startActivity(intent);
         } catch (Exception e) {
-            Ui.warn(context, "打不开选图页，去主界面点「选图」试试");
+            Ui.warn(context, "打不开拍照页，去主界面点「选图」试试");
         }
     }
 
@@ -1505,9 +1505,9 @@ public class FloatingBall {
             actions.addView(paste);
         }
 
-        TextView pick = actionText("选图", ACCENT);
+        TextView pick = actionText("拍照", ACCENT);
         pick.setPadding(0, dp(8), dp(14), dp(2));
-        pick.setOnClickListener(v -> openImagePick());
+        pick.setOnClickListener(v -> openCamera());
         actions.addView(pick);
 
         TextView add = actionText("＋ 记一条", ACCENT);

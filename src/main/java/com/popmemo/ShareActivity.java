@@ -10,6 +10,7 @@ import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
 import android.os.Parcelable;
+import android.provider.MediaStore;
 import android.util.Base64;
 import android.view.Gravity;
 import android.view.WindowInsets;
@@ -20,6 +21,7 @@ import android.widget.TextView;
 import android.widget.Toast;
 
 import java.io.ByteArrayOutputStream;
+import java.io.File;
 import java.io.InputStream;
 import java.time.Instant;
 import java.time.LocalDate;
@@ -38,13 +40,17 @@ public class ShareActivity extends Activity {
 
     /** 从 PopMemo 主界面「选图」进来时用这个 action，先打开系统相册选图。 */
     public static final String ACTION_PICK = "com.popmemo.action.PICK_IMAGE";
+    /** 从浮窗「拍照」进来时用这个 action，直接打开系统相机拍一张。 */
+    public static final String ACTION_CAMERA = "com.popmemo.action.TAKE_PHOTO";
 
     private static final int MAX_RAW_BYTES = 25 * 1024 * 1024;
     private static final int MAX_SIDE = 1600;
     private static final int REQUEST_PICK = 41;
+    private static final int REQUEST_CAMERA = 43;
 
     private LinearLayout body;
     private Uri streamUri;
+    private Uri cameraUri;
     private final List<AiAssistant.Item> shown = new ArrayList<>();
     private final List<CheckBox> checks = new ArrayList<>();
 
@@ -72,8 +78,9 @@ public class ShareActivity extends Activity {
         });
         Ui.lightBars(this, true);
 
+        final String action = getIntent().getAction();
         TextView title = new TextView(this);
-        title.setText("截图记一条");
+        title.setText(ACTION_CAMERA.equals(action) ? "拍照记一条" : "截图记一条");
         title.setTextSize(22f);
         title.setTextColor(Ui.INK);
         title.setTypeface(Typeface.DEFAULT_BOLD);
@@ -84,7 +91,16 @@ public class ShareActivity extends Activity {
         body.setOrientation(LinearLayout.VERTICAL);
         root.addView(body);
 
-        if (ACTION_PICK.equals(getIntent().getAction())) {
+        if (ACTION_CAMERA.equals(action)) {
+            if (getSharedPreferences("popmemo", MODE_PRIVATE)
+                    .getString("deepseek_key", "").trim().isEmpty()) {
+                showNoKey();
+                return;
+            }
+            takePhoto();
+            return;
+        }
+        if (ACTION_PICK.equals(action)) {
             if (getSharedPreferences("popmemo", MODE_PRIVATE)
                     .getString("deepseek_key", "").trim().isEmpty()) {
                 showNoKey();
@@ -112,9 +128,38 @@ public class ShareActivity extends Activity {
         }
     }
 
+    /** 拍一张交给 AI：先写进本 App 的缓存，再用 ContentProvider 临时授权给相机写入。 */
+    private void takePhoto() {
+        try {
+            String name = "photo_" + System.currentTimeMillis() + ".jpg";
+            cameraUri = new Uri.Builder()
+                    .scheme("content")
+                    .authority(PhotoProvider.AUTHORITY)
+                    .appendPath(name)
+                    .build();
+            Intent take = new Intent(MediaStore.ACTION_IMAGE_CAPTURE);
+            take.putExtra(MediaStore.EXTRA_OUTPUT, cameraUri);
+            take.addFlags(Intent.FLAG_GRANT_WRITE_URI_PERMISSION
+                    | Intent.FLAG_GRANT_READ_URI_PERMISSION);
+            startActivityForResult(take, REQUEST_CAMERA);
+        } catch (Exception e) {
+            cameraUri = null;
+            showError("没找到相机，去相册选图或从别的 App 分享试试。");
+        }
+    }
+
     @Override
     protected void onActivityResult(int requestCode, int resultCode, Intent data) {
         super.onActivityResult(requestCode, resultCode, data);
+        if (requestCode == REQUEST_CAMERA) {
+            if (resultCode != RESULT_OK || cameraUri == null) {
+                finish();
+                return;
+            }
+            streamUri = cameraUri;
+            startAnalyze();
+            return;
+        }
         if (requestCode != REQUEST_PICK) {
             return;
         }
@@ -124,6 +169,18 @@ public class ShareActivity extends Activity {
         }
         streamUri = data.getData();
         startAnalyze();
+    }
+
+    @Override
+    protected void onDestroy() {
+        super.onDestroy();
+        if (cameraUri != null) {
+            String name = cameraUri.getLastPathSegment();
+            if (name != null) {
+                new File(getCacheDir(), name).delete();
+            }
+            cameraUri = null;
+        }
     }
 
     private Uri streamFromIntent(Intent intent) {
@@ -270,7 +327,23 @@ public class ShareActivity extends Activity {
     private void showError(String message) {
         clearBody();
         body.addView(text(message, 15f, Ui.INK, false), lpTop(dp(18)));
-        buttons("关闭", this::finish, "重试", this::startAnalyze);
+        buttons("关闭", this::finish, "重试", this::retry);
+    }
+
+    /** 重试：还没拿到图就重开相机/相册；已拿到图就重问 AI。 */
+    private void retry() {
+        if (streamUri == null) {
+            String action = getIntent().getAction();
+            if (ACTION_CAMERA.equals(action)) {
+                takePhoto();
+                return;
+            }
+            if (ACTION_PICK.equals(action)) {
+                pickImage();
+                return;
+            }
+        }
+        startAnalyze();
     }
 
     private void showResult(ScreenshotAi.Result result) {

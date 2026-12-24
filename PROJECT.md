@@ -19,7 +19,7 @@
 | PopMemo tag | `popmemo-v1.2.0` 有；1.3.0 无（待真机通过后打） | `git tag` |
 | 1.2.0 功能 | 默认提醒（日期任务 08:00 + 前晚 23:00 提前一次）、deepseek-flash、AI 记忆库、截图记待办、任务详情 note、浮窗暂存（私密/灵感 + AI 标题 + 导出）、浮窗分段按钮（今天/以后/暂存）与底部折叠 `<`/`>`、App 内选图、AI 写系统时钟（SET_ALARM） | 代码 / CHANGELOG |
 | 1.3.0 暂存管理 | 设置「暂存管理…」或浮窗暂存页「管理」进入；按灵感/私密分组，勾选导出所选 MD/JSON，可两栏互移 | `StashManageActivity` |
-| 1.3.0 浮窗选图 | 浮窗底部操作行「选图」→ `ShareActivity.ACTION_PICK`，复用识别/勾选确认 | `FloatingBall.openImagePick()` |
+| 1.3.0 浮窗拍照 | 浮窗底部操作行「拍照」→ 系统相机（`ShareActivity.ACTION_CAMERA` + `PhotoProvider` 临时缓存），拍完走识别/勾选确认；主界面「选图」仍走相册 | `FloatingBall.openCamera()`、`ShareActivity.takePhoto()` |
 | AI 对话记忆 | prefs `ai_chat` 存最近 6 轮问答；ask 时拼入上下文，成功后记一轮；回答卡「新对话」清空 | `AiChatStore`、`AiAssistant` |
 | AI 读写数据 | `ops`：edit / done / delete / stash_add / stash_delete；上下文待办和灵感带 `[id]`；一轮改动可整库快照撤销；私密暂存永不进上下文，stash_delete 只认灵感 | `AiAssistant.parseOp/applyOps`、`FloatingBall.undoCreated` |
 | 数据位置 | prefs `popmemo`：`memos`、`stash`、`ai_chat`、`ai_memory`、`deepseek_key`、`stash_kind` 等；filesDir：`bg.jpg`、`character.jpg` | 代码 |
@@ -32,7 +32,7 @@
 
 ## 3. 待验证
 
-- 1.3.0：暂存管理页勾选/导出/互移；浮窗「选图」能打开系统选图并识别；AI 续聊与「新对话」；AI edit/done/delete/stash 操作和撤销；私密不进 AI 上下文。
+- 1.3.0：暂存管理页勾选/导出/互移；浮窗「拍照」能打开系统相机、拍完识别、用完删缓存；AI 续聊与「新对话」；AI edit/done/delete/stash 操作和撤销；私密不进 AI 上下文。
 - 1.2.0 遗留：真 key 的 AI 问答/代记/摘要/灵感起标题/看图；12:30 红卡、08:00 摘要、周日回顾准点触发；从相册/聊天分享 `content://` 图片；AI 写系统时钟（MIUI）；浮窗展开后键盘顶出/顶出屏幕；旧暂存归私密后需在 1.3.0 管理页手动移入灵感才会给 AI 读。
 - 待拍板：混池条目默认日期；提醒「稍后 10 分钟」与常驻「静默 1 小时」是否统一；是否做习惯学习。
 - 未做：主列表「今天/以后」仍非 tab（条目多时空白横滑翻页失效）；主界面/悬浮球/弹窗三入口主次未体现。
@@ -41,7 +41,7 @@
 ## 4. 文件地图
 
 - PopMemo 根模块 `src/main/java/com/popmemo/`：
-  - `FloatingBall` 悬浮球面板（三模式、折叠、选图、AI 回答/撤销）；`MainActivity` 主界面；`SettingsActivity` 设置；`MemoryActivity` AI 记忆库；`ShareActivity` 截图/选图页；`ScreenshotAi` 看图提取；`StashManageActivity`（1.3.0）暂存管理；`StashStore`/`StashExport` 暂存与导出；`AiAssistant` AI 请求/解析/操作；`AiChatStore`（1.3.0）对话记忆；`AiMemory` 用户档案；`Memo`/`MemoStore` 待办；`ReminderScheduler`/`ReminderReceiver`/`Notifications` 提醒；`UnlockService`/`UnlockAccessibilityService`/`UnlockOverlay` 解锁弹窗；`Timetable`/`TimetableActivity`/`WeekActivity`/`Course*` 课表；`BackupHelper` 备份；`LocalParser` 自然语言日期；`Ui` 视觉常量。
+  - `FloatingBall` 悬浮球面板（三模式、折叠、拍照、AI 回答/撤销）；`MainActivity` 主界面；`SettingsActivity` 设置；`MemoryActivity` AI 记忆库；`ShareActivity` 截图/选图/拍照页；`PhotoProvider`（1.3.0）拍照临时文件 ContentProvider；`ScreenshotAi` 看图提取；`StashManageActivity`（1.3.0）暂存管理；`StashStore`/`StashExport` 暂存与导出；`AiAssistant` AI 请求/解析/操作；`AiChatStore`（1.3.0）对话记忆；`AiMemory` 用户档案；`Memo`/`MemoStore` 待办；`ReminderScheduler`/`ReminderReceiver`/`Notifications` 提醒；`UnlockService`/`UnlockAccessibilityService`/`UnlockOverlay` 解锁弹窗；`Timetable`/`TimetableActivity`/`WeekActivity`/`Course*` 课表；`BackupHelper` 备份；`LocalParser` 自然语言日期；`Ui` 视觉常量。
   - `src/main/res/layout/activity_main.xml`；其余界面代码拼装。
   - 文档：`CHANGELOG.md`、`README.md`、`PROJECT.md`、`POPMEMO-迭代记录.md`、`AGENTS.md`。
 - 课匣 `coursebox/src/main/java/com/coursebox/`：`MainActivity`、`CourseActivity`、`ImportActivity`、`BrowseActivity`、`CaptureActivity`、`TrashActivity`、`HelpActivity`、`Pick`、`Box`、`Store`、`Models`、`Classifier`、`DocText`、`CourseExport`、`Backup`、`CrashLog`、`Thumb`、`Ui`、`FileServer`、`PreviewActivity`（未提交）、`PromptDump`（未提交）。
