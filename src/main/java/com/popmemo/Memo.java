@@ -39,6 +39,8 @@ public class Memo {
     public String note = "";
     /** 截止任务（只定了日子）的默认：到期前一天 23:00 先提前提醒一次。 */
     public boolean early;
+    /** 正式到点时播放系统闹铃；旧数据缺省为 false。 */
+    public boolean ring = false;
 
     public Memo(long id, String text, boolean muted, long createdAt, long lastSeenAt, long doneAt, long dueAt) {
         this(id, text, muted, createdAt, lastSeenAt, doneAt, dueAt, "");
@@ -342,6 +344,7 @@ public class Memo {
             o.put("repeat", repeat);
             o.put("notifiedAt", notifiedAt);
             o.put("early", early);
+            o.put("ring", ring);
             o.put("note", note == null ? "" : note);
         } catch (JSONException ignored) {
         }
@@ -362,6 +365,7 @@ public class Memo {
                 o.optInt("repeat", 0),
                 o.optLong("notifiedAt", 0L));
         memo.early = o.optBoolean("early", false);
+        memo.ring = Boolean.TRUE.equals(o.opt("ring"));
         memo.note = o.optString("note", "");
         return memo;
     }

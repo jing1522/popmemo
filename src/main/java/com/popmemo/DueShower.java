@@ -14,8 +14,8 @@ import java.util.List;
 import java.util.Locale;
 
 /**
- * 解锁后要干的事：每天 12:30 之后第一次解锁，只摆今天到期/已过期的红卡；
- * 没有红卡就不弹。浮层全进程只有一个实例：两个入口同时触发，也只会弹一次。
+ * 每天 12:30 后第一次解锁，红卡优先，另选最多两条长期学习任务启动卡。
+ * 共用每日一次限制；浮层全进程只有一个实例。
  */
 class DueShower {
 
@@ -49,14 +49,19 @@ class DueShower {
         final List<Memo> pending = pendingOf(all);
         long now = System.currentTimeMillis();
 
-        // 只挑红卡：今天到期或已经过期。
+        // 未开始的长期任务即使临近/超过截止，也沿用启动提醒的三天间隔。
         List<Memo> reds = new ArrayList<>();
+        List<Memo> starts = new ArrayList<>();
         for (Memo memo : pending) {
-            if (memo.dueAt > 0 && memo.daysLeft(now) <= 0) {
+            if (StartReminder.isLongTask(memo) && !StartReminder.isStarted(context, memo.id)) {
+                if (StartReminder.isDue(context, memo, now)) {
+                    starts.add(memo);
+                }
+            } else if (memo.dueAt > 0 && memo.daysLeft(now) <= 0) {
                 reds.add(memo);
             }
         }
-        if (reds.isEmpty()) {
+        if (reds.isEmpty() && starts.isEmpty()) {
             if (after != null) {
                 after.onChanged(pending);
             }
@@ -71,6 +76,7 @@ class DueShower {
         }
 
         Calendar clock = Calendar.getInstance();
+        clock.setTimeInMillis(now);
         if (clock.get(Calendar.HOUR_OF_DAY) * 60 + clock.get(Calendar.MINUTE) < 12 * 60 + 30) {
             if (after != null) {
                 after.onChanged(pending);
@@ -91,10 +97,34 @@ class DueShower {
             return byDue != 0 ? byDue : Long.compare(a.lastSeenAt, b.lastSeenAt);
         });
 
-        boolean shown = overlay.show(reds, new UnlockOverlay.Listener() {
+        Collections.sort(starts, (a, b) -> {
+            // 到期任务优先；其余先照顾还没展示过或更久没展示过的任务。
+            boolean aRed = a.daysLeft(now) <= 0;
+            boolean bRed = b.daysLeft(now) <= 0;
+            if (aRed != bRed) {
+                return aRed ? -1 : 1;
+            }
+            if (aRed) {
+                int byDue = Long.compare(a.dueAt, b.dueAt);
+                if (byDue != 0) {
+                    return byDue;
+                }
+            }
+            int bySeen = Long.compare(StartReminder.lastSeen(context, a.id),
+                    StartReminder.lastSeen(context, b.id));
+            return bySeen != 0 ? bySeen : Long.compare(a.dueAt, b.dueAt);
+        });
+        final List<Memo> selectedStarts = new ArrayList<>(starts.subList(0, Math.min(2, starts.size())));
+        List<Memo> queue = new ArrayList<>(reds);
+        queue.addAll(selectedStarts);
+        boolean shown = overlay.show(queue, new UnlockOverlay.Listener() {
             @Override
             public void onShown(Memo memo) {
-                memo.lastSeenAt = System.currentTimeMillis();
+                long shownAt = System.currentTimeMillis();
+                if (selectedStarts.contains(memo)) {
+                    StartReminder.markSeen(context, memo.id, shownAt);
+                }
+                memo.lastSeenAt = shownAt;
                 store.save(all);
             }
 
@@ -106,6 +136,7 @@ class DueShower {
                     memo.doneAt = now;
                 }
                 store.save(all);
+                ReminderScheduler.cancel(context, memo);
                 if (kept) {
                     ReminderScheduler.scheduleNext(context, memo);
                 } else {

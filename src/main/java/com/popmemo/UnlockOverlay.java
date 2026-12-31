@@ -424,6 +424,9 @@ public class UnlockOverlay {
             sb.append("  ");
         }
         sb.append(spoken);
+        if (StartReminder.isDue(context, memo, now) && memo.daysLeft(now) > 0) {
+            sb.append("\n").append(StartReminder.label(memo));
+        }
         if (memo.hasNote()) {
             sb.append("\n");
             int start = sb.length();

@@ -25,7 +25,7 @@ final class BackupHelper {
         SharedPreferences timetable = context.getSharedPreferences("timetable", Context.MODE_PRIVATE);
 
         JSONObject root = new JSONObject();
-        root.put("version", 1);
+        root.put("version", 2);
         root.put("exportedAt", System.currentTimeMillis());
         try {
             root.put("memos", new JSONArray(prefs.getString("memos", "[]")));
@@ -52,14 +52,26 @@ final class BackupHelper {
             put(tt, entry.getKey(), entry.getValue());
         }
         root.put("timetable", tt);
+        JSONObject starts = new JSONObject();
+        for (Map.Entry<String, ?> entry : context.getSharedPreferences("start_reminder", Context.MODE_PRIVATE).getAll().entrySet()) {
+            put(starts, entry.getKey(), entry.getValue());
+        }
+        root.put("startReminder", starts);
         return root.toString(2);
     }
 
     static void restore(Context context, String json) throws Exception {
         JSONObject root = new JSONObject(json);
+        int version = root.optInt("version", 1);
+        if (version < 1 || version > 2) throw new Exception("不支持的备份版本");
         JSONArray memos = root.optJSONArray("memos");
         if (memos == null) {
             throw new Exception("没有待办数据");
+        }
+        for (int i = 0; i < memos.length(); i++) {
+            JSONObject item = memos.optJSONObject(i);
+            if (item == null || item.optLong("id", 0) <= 0
+                    || item.optString("text", "").trim().isEmpty()) throw new Exception("待办格式不正确");
         }
         SharedPreferences prefs = context.getSharedPreferences("popmemo", Context.MODE_PRIVATE);
         SharedPreferences timetable = context.getSharedPreferences("timetable", Context.MODE_PRIVATE);
@@ -94,6 +106,21 @@ final class BackupHelper {
             apply(te, tt);
         }
         te.commit();
+        SharedPreferences.Editor se = context.getSharedPreferences("start_reminder", Context.MODE_PRIVATE).edit().clear();
+        JSONObject starts = root.optJSONObject("startReminder");
+        if (starts != null) {
+            Iterator<String> keys = starts.keys();
+            while (keys.hasNext()) {
+                String name = keys.next();
+                Object value = starts.opt(name);
+                if (name.matches("started_[1-9][0-9]*") && value instanceof Boolean)
+                    se.putBoolean(name, (Boolean) value);
+                if (name.matches("seen_[1-9][0-9]*") && value instanceof Number
+                        && ((Number) value).longValue() >= 0)
+                    se.putLong(name, ((Number) value).longValue());
+            }
+        }
+        se.commit();
     }
 
     private static boolean skip(String key) {

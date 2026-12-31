@@ -39,6 +39,8 @@ import android.widget.EditText;
 import android.widget.LinearLayout;
 import android.widget.ListView;
 import android.widget.TextView;
+import android.widget.Toast;
+import android.widget.CheckBox;
 
 import java.io.File;
 import java.util.ArrayList;
@@ -340,6 +342,8 @@ public class MainActivity extends Activity {
 
     /** 日期/时间/重复改完统一走这里：存盘、重排闹钟、刷新列表。 */
     private void timeChanged(Memo memo) {
+        ReminderScheduler.cancel(this, memo);
+        memo.notifiedAt = 0;
         long now = System.currentTimeMillis();
         if (memo.repeating() && memo.timed() && memo.remindAt() <= now) {
             long next = memo.nextOccurrenceAfter(now);
@@ -382,6 +386,15 @@ public class MainActivity extends Activity {
                 LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT);
         nlp.topMargin = dp(6);
         box.addView(noteEditor, nlp);
+        CheckBox ring = new CheckBox(this);
+        ring.setText(memo.timed() ? "到点响铃（POP）" : "到点响铃（先设置提醒时间）");
+        ring.setChecked(memo.ring);
+        ring.setEnabled(memo.timed() && !memo.isDone());
+        box.addView(ring);
+        CheckBox started = new CheckBox(this);
+        started.setText("这项作业已经开始做了");
+        started.setChecked(StartReminder.isStarted(this, memo.id));
+        if (StartReminder.isLongTask(memo)) box.addView(started);
 
         new AlertDialog.Builder(this)
                 .setTitle("改一下")
@@ -394,7 +407,11 @@ public class MainActivity extends Activity {
                     }
                     memo.text = text;
                     memo.note = Memo.sanitizeNote(noteEditor.getText().toString());
+                    memo.ring = ring.isChecked() && memo.timed();
+                    if (StartReminder.isLongTask(memo)) StartReminder.markStarted(this, memo.id, started.isChecked());
+                    ReminderScheduler.cancel(this, memo);
                     store.save(all);
+                    ReminderScheduler.scheduleNext(this, memo);
                     refresh();
                 })
                 .show();
@@ -442,7 +459,9 @@ public class MainActivity extends Activity {
                     memo.hasNote() ? "改详情" : "写详情",
                     "设个分类",
                     memo.muted ? "让它也弹出来" : "不弹了，只在列表里",
-                    "删掉"};
+                    "删掉",
+                    StartReminder.isStarted(this, memo.id) ? "改为未开始" : "开始做了",
+                    memo.ring ? "关闭到点响铃" : "到点用闹钟响铃"};
         }
 
         new AlertDialog.Builder(this)
@@ -484,6 +503,19 @@ public class MainActivity extends Activity {
                         }
                         if (which == 5) {
                             memo.muted = !memo.muted;
+                        } else if (which == 7) {
+                            StartReminder.markStarted(this, memo.id,
+                                    !StartReminder.isStarted(this, memo.id));
+                            refresh();
+                            return;
+                        } else if (which == 8) {
+                            if (!memo.timed()) {
+                                Toast.makeText(this, "先设个提醒时间，再开启响铃", Toast.LENGTH_SHORT).show();
+                                return;
+                            }
+                            memo.ring = !memo.ring;
+                            timeChanged(memo);
+                            return;
                         } else {
                             deleteMemo(memo);
                             return;
@@ -639,10 +671,21 @@ public class MainActivity extends Activity {
         Memo memo = new Memo(now, text, false, now, 0L, 0L, dueAt);
         // 写「明天交作业」「7点跑步」就顺手把日子和时间拆出来；没写就是今天。
         LocalParser.apply(memo, text, now);
+        memo.ring = memo.timed() && !memo.early && (text.contains("提醒") || text.contains("闹钟") || text.contains("叫醒"));
         if (memo.dueAt <= 0) {
             memo.dueAt = dueAt;
         }
-        all.add(0, memo);
+        // 先读最新数据，避免浮窗/提醒刚写入的条目被旧列表覆盖。
+        all.clear();
+        all.addAll(store.load());
+        Memo existing = MemoDedup.find(all, memo);
+        if (existing != null) {
+            MemoDedup.merge(existing, memo);
+            memo = existing;
+            Toast.makeText(this, "这件事已记着，已合并", Toast.LENGTH_SHORT).show();
+        } else {
+            all.add(0, memo);
+        }
         store.save(all);
         if (memo.timed()) {
             ReminderScheduler.scheduleNext(this, memo);

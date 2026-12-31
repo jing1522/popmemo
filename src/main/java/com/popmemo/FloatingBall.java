@@ -15,7 +15,6 @@ import android.graphics.drawable.GradientDrawable;
 import android.os.Build;
 import android.os.Handler;
 import android.os.Looper;
-import android.provider.AlarmClock;
 import android.provider.Settings;
 import android.text.Spannable;
 import android.text.SpannableStringBuilder;
@@ -910,6 +909,19 @@ public class FloatingBall {
         TextView label = row(text, color);
         header.addView(label, new LinearLayout.LayoutParams(
                 0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
+        if (memo.ring) {
+            TextView bell = actionText("响铃", TEXT_DIM);
+            header.addView(bell);
+        }
+        if (StartReminder.isLongTask(memo)) {
+            TextView start = actionText(StartReminder.isStarted(context, memo.id) ? "已开始" : "开始做", ACCENT);
+            start.setPadding(dp(8), dp(6), dp(4), dp(6));
+            start.setOnClickListener(v -> {
+                StartReminder.markStarted(context, memo.id, !StartReminder.isStarted(context, memo.id));
+                refreshPage();
+            });
+            header.addView(start);
+        }
         if (hasNote) {
             TextView arrow = new TextView(context);
             arrow.setText(expanded ? "▴" : "▾");
@@ -1145,45 +1157,34 @@ public class FloatingBall {
                 haptic(aiHolder, HAPTIC_FAIL);
                 return;
             }
-            int alarmFailed = 0;
-            StringBuilder alarmOk = new StringBuilder();
-            for (AiAssistant.Alarm alarm : result.alarms) {
-                if (setSystemAlarm(alarm)) {
-                    if (alarmOk.length() > 0) {
-                        alarmOk.append("、");
-                    }
-                    alarmOk.append(String.format(Locale.CHINA, "%02d:%02d",
-                            alarm.hour, alarm.minute));
-                    if (!alarm.label.isEmpty()) {
-                        alarmOk.append("（").append(alarm.label).append("）");
-                    }
-                } else {
-                    alarmFailed++;
-                }
-            }
             List<Memo> beforeMemos = new MemoStore(context).load();
             List<StashStore.Item> beforeStash = new StashStore(context).load();
             AiAssistant.Created created = AiAssistant.createMemos(context, result.items);
             AiAssistant.OpsApplied applied = AiAssistant.applyOps(context, result.ops);
+            int memoriesChanged = AiMemory.applyUpdates(context, result.memoryUpdates, question);
             String text = result.answer;
             if (text.isEmpty()) {
-                if (alarmOk.length() > 0) {
-                    text = "闹钟设好了。";
-                } else if (applied.changed > 0) {
+                if (applied.changed > 0) {
                     text = "改好了。";
                 } else {
                     text = created.memos.isEmpty() ? "没听明白，换个说法再试。" : "记好了。";
                 }
             }
-            if (alarmOk.length() > 0) {
-                text += "\n已写入系统时钟：" + alarmOk;
-            }
-            if (alarmFailed > 0) {
-                text += "\n有 " + alarmFailed + " 个闹钟没能写入系统时钟。";
-            }
             if (created.skipped > 0) {
                 text += "\n有 " + created.skipped + " 条时间没说清，没记。";
             }
+            if (created.merged > 0) text += "\n" + created.merged + " 条已有记录已合并，没有重复添加。";
+            if (applied.progressChanged > 0) text += "\n已更新 " + applied.progressChanged + " 条开始状态，可点任务旁的开始按钮切换。";
+            int ringing = 0;
+            for (Memo memo : created.memos) if (memo.ring) ringing++;
+            if (ringing > 0) {
+                text += "\n已安排 " + ringing + " 条 POP 到点响铃（不在系统时钟里）。";
+                android.app.AlarmManager am = context.getSystemService(android.app.AlarmManager.class);
+                if (android.os.Build.VERSION.SDK_INT >= 31 && am != null && !am.canScheduleExactAlarms())
+                    text += "\n尚未允许精确闹钟，可能延迟；请在系统设置允许。";
+                if (!Notifications.canPost(context)) text += "\n通知权限未开启，请先在系统设置允许通知。";
+            }
+            if (memoriesChanged > 0) text += "\n已更新 " + memoriesChanged + " 条记忆，可在 AI 记忆库查看或删除。";
             if (applied.changed > 0) {
                 lastOpsNote = "已改 " + applied.changed + " 条数据。";
                 text += "\n" + lastOpsNote;
@@ -1195,29 +1196,12 @@ public class FloatingBall {
             lastBeforeMemos = beforeMemos;
             lastBeforeStash = beforeStash;
             lastOpsChanged = applied.changed;
-            boolean problem = created.skipped > 0 || alarmFailed > 0 || applied.skipped > 0;
+            boolean problem = created.skipped > 0 || applied.skipped > 0;
             showAnswer(text, created.memos, null, created.skipped);
+            new AiChatStore(context).add(question, text);
             updateCount();
             haptic(aiHolder, problem ? HAPTIC_FAIL : HAPTIC_OK);
         });
-    }
-
-    /** 交给系统时钟 App 设闹钟；没装时钟 App 或系统不让开就返回 false。 */
-    private boolean setSystemAlarm(AiAssistant.Alarm alarm) {
-        Intent intent = new Intent(AlarmClock.ACTION_SET_ALARM);
-        intent.putExtra(AlarmClock.EXTRA_HOUR, alarm.hour);
-        intent.putExtra(AlarmClock.EXTRA_MINUTES, alarm.minute);
-        if (!alarm.label.isEmpty()) {
-            intent.putExtra(AlarmClock.EXTRA_MESSAGE, alarm.label);
-        }
-        intent.putExtra(AlarmClock.EXTRA_SKIP_UI, true);
-        intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
-        try {
-            context.startActivity(intent);
-            return true;
-        } catch (Exception e) {
-            return false;
-        }
     }
 
     private void showThinkingRow() {
@@ -1597,12 +1581,20 @@ public class FloatingBall {
                 long dueAt = page == 0 ? Memo.dayOffset(0) : 0L;
                 Memo memo = new Memo(now, text, false, now, 0L, 0L, dueAt);
                 LocalParser.apply(memo, text, now);
+                memo.ring = memo.timed() && !memo.early && (text.contains("提醒") || text.contains("闹钟") || text.contains("叫醒"));
                 if (memo.dueAt <= 0 && page == 0) {
                     memo.dueAt = Memo.dayOffset(0);
                 }
                 MemoStore store = new MemoStore(context);
                 List<Memo> all = new ArrayList<>(store.load());
-                all.add(0, memo);
+                Memo existing = MemoDedup.find(all, memo);
+                if (existing != null) {
+                    MemoDedup.merge(existing, memo);
+                    memo = existing;
+                    Toast.makeText(context, "这件事已记着，已合并", Toast.LENGTH_SHORT).show();
+                } else {
+                    all.add(0, memo);
+                }
                 store.save(all);
                 if (memo.timed()) {
                     ReminderScheduler.scheduleNext(context, memo);
@@ -1934,10 +1926,12 @@ public class FloatingBall {
         }
         if (found && done) {
             store.save(all);
-            if (memo.repeating()) {
-                ReminderScheduler.scheduleNext(context, memo);
-            } else {
-                ReminderScheduler.cancel(context, memo);
+            ReminderScheduler.cancel(context, memo);
+            for (Memo saved : all) {
+                if (saved.id == memo.id && !saved.isDone()) {
+                    ReminderScheduler.scheduleNext(context, saved);
+                    break;
+                }
             }
             MemoStore.notifyChanged();
             haptic(ball, HAPTIC_OK);
@@ -2008,6 +2002,11 @@ public class FloatingBall {
             }
         });
         row.addView(undo);
+
+        TextView add = actionText("＋ 记一条", ACCENT);
+        add.setPadding(dp(12), dp(6), 0, dp(6));
+        add.setOnClickListener(v -> showAddRow());
+        row.addView(add);
 
         bottomHolder.addView(row);
         ui.removeCallbacks(commitUndo);

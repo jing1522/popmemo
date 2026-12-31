@@ -85,9 +85,17 @@ final class DigestManager {
             return null;
         }
         int red = 0;
+        int unstarted = 0;
+        String firstUnstarted = null;
         String nearest = null;
         long nearestDue = Long.MAX_VALUE;
         for (Memo memo : pending) {
+            if (StartReminder.isDue(memo, now) && !StartReminder.isStarted(context, memo.id)) {
+                unstarted++;
+                if (firstUnstarted == null) {
+                    firstUnstarted = memo.text;
+                }
+            }
             if (memo.dueAt > 0 && memo.daysLeft(now) <= 0) {
                 red++;
             }
@@ -108,6 +116,10 @@ final class DigestManager {
             if (nearest != null) {
                 sb.append("先看：").append(nearest).append("。");
             }
+        }
+        if (unstarted > 0) {
+            sb.append("有 ").append(unstarted).append(" 件长期学习任务还没开始，先做一点：")
+                    .append(firstUnstarted).append("。");
         }
         if (!blocks.isEmpty()) {
             sb.append("今天有课：");

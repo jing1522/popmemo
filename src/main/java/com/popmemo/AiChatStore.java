@@ -17,7 +17,7 @@ public class AiChatStore {
 
     private static final String PREFS = "popmemo";
     private static final String KEY = "ai_chat";
-    private static final int MAX_TURNS = 6;
+    private static final int MAX_TURNS = 3;
     private static final int MAX_Q = 200;
     private static final int MAX_A = 400;
 
@@ -43,11 +43,12 @@ public class AiChatStore {
                     continue;
                 }
                 Turn t = new Turn();
-                t.q = o.optString("q", "");
-                t.a = o.optString("a", "");
+                t.q = clip(o.optString("q", ""), MAX_Q);
+                t.a = clip(o.optString("a", ""), MAX_A);
                 t.at = o.optLong("at", 0L);
                 if (!t.q.isEmpty() && !t.a.isEmpty()) {
                     out.add(t);
+                    if (out.size() > MAX_TURNS) out.remove(0);
                 }
             }
         } catch (Exception ignored) {
@@ -110,6 +111,6 @@ public class AiChatStore {
             return "";
         }
         s = s.trim();
-        return s.length() > max ? s.substring(0, max) + "…" : s;
+        return s.length() > max ? s.substring(0, max - 1) + "…" : s;
     }
 }

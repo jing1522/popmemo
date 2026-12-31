@@ -18,6 +18,7 @@ final class ReminderScheduler {
     static final String ACTION_FIRE = "com.popmemo.action.REMINDER_FIRE";
     static final String ACTION_SNOOZE_FIRE = "com.popmemo.action.REMINDER_SNOOZE_FIRE";
     static final String EXTRA_ID = "memo_id";
+    static final String EXTRA_RING = "ring_snooze";
 
     private static final long SNOOZE_MS = 10 * 60 * 1000L;
     private static final int SNOOZE_XOR = 0x40000000;
@@ -45,7 +46,7 @@ final class ReminderScheduler {
         long now = System.currentTimeMillis();
         long at = memo.nextOccurrenceAfter(now + 500L);
         if (at <= 0) {
-            cancel(context, memo);
+            cancelRegular(context, memo);
             return;
         }
         long earlyAt = memo.earlyRemindAt();
@@ -61,15 +62,33 @@ final class ReminderScheduler {
     }
 
     static void cancel(Context context, Memo memo) {
+        AlarmRingService.stop(memo.id);
+        cancelAlarms(context, memo);
+    }
+
+    private static void cancelAlarms(Context context, Memo memo) {
+        cancelRegular(context, memo);
         AlarmManager am = (AlarmManager) context.getSystemService(Context.ALARM_SERVICE);
         if (am == null) {
             return;
         }
-        am.cancel(fireIntent(context, memo, ACTION_FIRE, requestCode(memo.id)));
         am.cancel(fireIntent(context, memo, ACTION_SNOOZE_FIRE, requestCode(memo.id) ^ SNOOZE_XOR));
     }
 
+    private static void cancelRegular(Context context, Memo memo) {
+        AlarmManager am = context.getSystemService(AlarmManager.class);
+        if (am != null) am.cancel(fireIntent(context, memo, ACTION_FIRE, requestCode(memo.id)));
+    }
+
     static void snooze(Context context, long memoId) {
+        snooze(context, memoId, false);
+    }
+
+    static void snooze(Context context, long memoId, boolean ring) {
+        Memo memo = find(new MemoStore(context).load(), memoId);
+        if (memo == null || memo.isDone() || !memo.timed()) {
+            return;
+        }
         AlarmManager am = (AlarmManager) context.getSystemService(Context.ALARM_SERVICE);
         if (am == null) {
             return;
@@ -77,6 +96,7 @@ final class ReminderScheduler {
         Intent intent = new Intent(context, ReminderReceiver.class);
         intent.setAction(ACTION_SNOOZE_FIRE);
         intent.putExtra(EXTRA_ID, memoId);
+        intent.putExtra(EXTRA_RING, ring && memo.ring);
         PendingIntent pi = PendingIntent.getBroadcast(context,
                 requestCode(memoId) ^ SNOOZE_XOR, intent,
                 PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE);
@@ -99,6 +119,11 @@ final class ReminderScheduler {
                 memo.notifiedAt = now;
                 changed = true;
                 Notifications.showReminder(context, memo);
+                // 到点刚好解锁时，补漏与广播竞争；新近正式提醒也交由本地响铃，避免先去重后吞铃。
+                if (memo.ring && moment == memo.latestOccurrenceAtOrBefore(now)
+                        && now - moment <= 2 * 60 * 1000L) {
+                    AlarmRingService.start(context, memo.id);
+                }
             }
             scheduleNext(context, memo);
         }
@@ -125,14 +150,25 @@ final class ReminderScheduler {
         memo.notifiedAt = now;
         store.save(all);
         Notifications.showReminder(context, memo);
+        // 提前提醒与正式提醒共用排程，只允许正式到点的这一轮启动响铃。
+        if (memo.ring && moment == memo.latestOccurrenceAtOrBefore(now)) {
+            AlarmRingService.start(context, memo.id);
+        }
         scheduleNext(context, memo);
         MemoStore.notifyChanged();
     }
 
     static void handleSnoozeFire(Context context, long memoId) {
+        handleSnoozeFire(context, memoId, false);
+    }
+
+    static void handleSnoozeFire(Context context, long memoId, boolean ring) {
         Memo memo = find(new MemoStore(context).load(), memoId);
         if (memo != null && !memo.isDone() && memo.timed()) {
             Notifications.showReminder(context, memo);
+            if (ring && memo.ring) {
+                AlarmRingService.start(context, memo.id);
+            }
         }
     }
 
@@ -152,6 +188,7 @@ final class ReminderScheduler {
         }
         store.save(all);
         Notifications.cancel(context, memoId);
+        cancel(context, memo);
         if (kept) {
             scheduleNext(context, memo);
         } else {

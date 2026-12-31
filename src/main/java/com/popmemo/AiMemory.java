@@ -4,6 +4,7 @@ import android.content.Context;
 import android.content.SharedPreferences;
 
 import org.json.JSONObject;
+import org.json.JSONArray;
 
 /**
  * AI 记忆库：用户写的习惯 / 情况 / 长期要求，拼进 AI 提示词。
@@ -22,6 +23,22 @@ public final class AiMemory {
     }
 
     private AiMemory() {
+    }
+
+    /**
+     * 无效更新逐条拒绝；返回成功落盘的生效操作数，重放相同内容返回 0。
+     * upsert: op/key/category/text/evidence/expiresAt；delete: op/key/evidence。
+     * key 匹配 [A-Za-z0-9][A-Za-z0-9_.:-]{0,63}；category 为 habit/study/shopping/general。
+     * text 非空且不超过 160 字符；evidence 必须是 question 中非空白的连续原文。
+     * expiresAt 必须为整数毫秒时间戳（未来）或 0；updatedAt 由本地生成。
+     */
+    public static int applyUpdates(Context context, JSONArray updates, String question) {
+        return AiMemoryStore.applyUpdates(context, updates, question);
+    }
+
+    /** 仅选取少量相关或最近的自动记忆，整个片段不超过 1400 字符。 */
+    public static String learnedSection(Context context, String question) {
+        return AiMemoryStore.promptSection(context, question);
     }
 
     public static Data load(Context context) {

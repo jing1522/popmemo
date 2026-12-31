@@ -8,6 +8,7 @@ import android.text.InputType;
 import android.view.Gravity;
 import android.view.WindowInsets;
 import android.widget.EditText;
+import android.widget.Button;
 import android.widget.LinearLayout;
 import android.widget.ScrollView;
 import android.widget.TextView;
@@ -22,6 +23,7 @@ public class MemoryActivity extends Activity {
     private EditText habitInput;
     private EditText levelInput;
     private EditText customInput;
+    private LinearLayout learnedList;
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
@@ -96,6 +98,76 @@ public class MemoryActivity extends Activity {
                 "比如：大二，这学期课比较多；周末常回家；考试一般安排在上午。", data.level);
         customInput = field(content, "长期要求",
                 "比如：回答先说结论、不超过 60 字；建提醒时文字尽量短；别把日期说错。", data.custom);
+
+        TextView learnedTitle = new TextView(this);
+        learnedTitle.setText("自动记忆（最多 40 条）");
+        learnedTitle.setTextSize(17f);
+        learnedTitle.setTextColor(Ui.INK);
+        learnedTitle.setPadding(0, dp(24), 0, dp(8));
+        content.addView(learnedTitle);
+        TextView learnedTip = new TextView(this);
+        learnedTip.setText("自动记忆会长期保留；新对话只清最近 3 轮聊天，不清这里。过期条目不再使用或显示。");
+        learnedTip.setTextColor(Ui.DIM);
+        content.addView(learnedTip);
+        Button clear = new Button(this);
+        clear.setText("清空自动记忆");
+        clear.setOnClickListener(v -> {
+            boolean ok = AiMemoryStore.clear(this);
+            Toast.makeText(this, ok ? "已清空自动记忆" : "清空失败", Toast.LENGTH_SHORT).show();
+            refreshLearned();
+        });
+        content.addView(clear);
+        learnedList = new LinearLayout(this);
+        learnedList.setOrientation(LinearLayout.VERTICAL);
+        content.addView(learnedList);
+        refreshLearned();
+    }
+
+    @Override
+    protected void onResume() {
+        super.onResume();
+        if (learnedList != null) refreshLearned();
+    }
+
+    private void refreshLearned() {
+        learnedList.removeAllViews();
+        java.util.List<AiMemoryStore.Entry> entries = AiMemoryStore.load(this);
+        if (entries.isEmpty()) {
+            TextView empty = new TextView(this);
+            empty.setText("暂无自动记忆");
+            empty.setTextColor(Ui.DIM);
+            learnedList.addView(empty);
+        }
+        for (AiMemoryStore.Entry entry : entries) {
+            TextView text = new TextView(this);
+            String category;
+            switch (entry.category) {
+                case "habit": category = "习惯"; break;
+                case "study": category = "学习"; break;
+                case "shopping": category = "购物"; break;
+                default: category = "一般";
+            }
+            String expiry = entry.expiresAt == 0 ? "长期有效" : "到期：" + memoryTime(entry.expiresAt);
+            text.setText(category + " · " + entry.text + "\n依据：" + entry.evidence
+                    + "\n更新：" + memoryTime(entry.updatedAt) + " · " + expiry);
+            text.setTextColor(Ui.INK);
+            text.setTextSize(14f);
+            text.setPadding(dp(8), dp(12), dp(8), dp(4));
+            learnedList.addView(text);
+            Button delete = new Button(this);
+            delete.setText("删除这条记忆");
+            delete.setOnClickListener(v -> {
+                boolean ok = AiMemoryStore.delete(this, entry.key);
+                Toast.makeText(this, ok ? "已删除" : "删除失败，请刷新后重试", Toast.LENGTH_SHORT).show();
+                refreshLearned();
+            });
+            learnedList.addView(delete);
+        }
+    }
+
+    private String memoryTime(long time) {
+        return new java.text.SimpleDateFormat("yyyy-MM-dd HH:mm", java.util.Locale.CHINA)
+                .format(new java.util.Date(time));
     }
 
     private EditText field(LinearLayout content, String label, String hint, String value) {
