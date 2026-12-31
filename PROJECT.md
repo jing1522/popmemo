@@ -17,7 +17,7 @@
 | PopMemo 版本 | 1.4.0（versionCode 8），用户确认真机通过 | `build.gradle`、用户反馈 |
 | PopMemo 构建 | `:assembleDebug --offline -x keepApk` 通过（2026-12-31），仅 POP 模块 | 本机输出 |
 | PopMemo APK | `build/outputs/apk/debug/popmemo-debug.apk`，1.4.0 已获用户真机通过反馈 | APK 元数据、用户反馈 |
-| PopMemo tag | `popmemo-v1.2.0` 有；1.3.0 无（待真机通过后打） | `git tag` |
+| PopMemo 发布 | `popmemo-v1.4.0` 已推送，GitHub Release 含 `popmemo-1.4.0.apk`（319434字节）；1.0.0旧安装包保留 | GitHub API回读及SHA-256一致 |
 | 1.2.0 功能 | 默认提醒（日期任务 08:00 + 前晚 23:00 提前一次）、deepseek-flash、AI 记忆库、截图记待办、任务详情 note、浮窗暂存（私密/灵感 + AI 标题 + 导出）、浮窗分段按钮（今天/以后/暂存）与底部折叠 `<`/`>`、App 内选图、AI 写系统时钟（SET_ALARM） | 代码 / CHANGELOG |
 | 1.3.0 暂存管理 | 设置「暂存管理…」或浮窗暂存页「管理」进入；按灵感/私密分组，勾选导出所选 MD/JSON，可两栏互移 | `StashManageActivity` |
 | 1.3.0 浮窗拍照 | 浮窗底部操作行「拍照」→ 系统相机（`ShareActivity.ACTION_CAMERA` + `PhotoProvider` 临时缓存），拍完走识别/勾选确认；主界面「选图」仍走相册 | `FloatingBall.openCamera()`、`ShareActivity.takePhoto()` |
